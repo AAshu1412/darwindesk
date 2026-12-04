@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js & Build Outputs
+.next/
+out/
+build/
+dist/
+.vercel/
+coverage/
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+next-env.d.ts
+
+# Secrets & Keys (CRITICAL)
+.env
+.env.local
+.env.*.local
+!.env.example
+*.pem
+*.key
+*wallet*.json
+*secret*
+*.bloxmeta.json
+
+# Local AI Reference Dumps & Scratch Files
+docs/*-llms*.txt
+docs/ens-llms-full.txt
+docs/bloxchain-llms.txt
+structure.txt
+*.bak
+*.tmp
+
+# Logs, OS & IDEs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,39 @@
+{
+  "name": "darwindesk",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "ens:wallets": "tsx scripts/ens/01-generate-wallets.ts",
+    "ens:bootstrap": "tsx scripts/ens/02-bootstrap-fleet.ts",
+    "ens:verify-eac": "tsx scripts/ens/03-verify-eac.ts",
+    "ens:evolve": "tsx scripts/ens/04-evolve-agent.ts",
+    "blox:deploy": "tsx scripts/bloxchain/01-deploy-account.ts",
+    "blox:configure": "tsx scripts/bloxchain/02-configure-policy.ts",
+    "blox:verify": "tsx scripts/bloxchain/03-verify-guardrails.ts"
+  },
+  "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
+    "dotenv": "^16.4.7",
+    "lucide-react": "^0.475.0",
+    "next": "^15.2.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "viem": "^2.38.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.14",
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "tailwindcss": "^4.0.14",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

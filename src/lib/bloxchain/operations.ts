@@ -1,0 +1,749 @@
+import {
+  EngineBlox,
+  explainError,
+  type FlowReadiness,
+  fromContractValue,
+  getActionsFromBitmap,
+  GUARD_CONTROLLER_FUNCTION_SELECTORS,
+  metaTxDeadlineFor,
+  TxAction,
+  txActionName,
+  txIdFromReceipt,
+  TxStatus,
+  txStatusName,
+} from '@bloxchain/sdk';
+import { ALL_ERROR_ABI, basicAccountAbi } from '@bloxchain/sdk/abi';
+import {
+  Address,
+  decodeAbiParameters,
+  formatEther,
+  formatUnits,
+  Hex,
+  isAddress,
+  isAddressEqual,
+  parseUnits,
+} from 'viem';
+import { getAgentPrivateKey } from '../config/env';
+import { MOCK_ERC20_ABI } from '../ens/abis';
+import { SEPOLIA_ENSV2_ADDRESSES, sepoliaAddressUrl, sepoliaTxUrl } from '../ens/addresses';
+import { createSepoliaPublicClient, createSepoliaWalletClient } from '../ens/clients';
+import { createBloxchainWrappers, resolveBasicAccountAddress } from './clients';
+import {
+  type DeskBloxchainActors,
+  ERC20_TRANSFER_OPERATION,
+  getBloxchainRoleCatalog,
+  getOfficialSepoliaBloxchainConfig,
+  type OfficialSepoliaBloxchainConfig,
+  resolveDeskBloxchainActors,
+} from './config';
+import { buildErc20TransferParams, checkDeskExecutionReadiness } from './policy';
+
+export interface BloxchainRoleMemberView {
+  address: Address;
+  ensName: string;
+}
+
+export interface BloxchainPermissionView {
+  functionSelector: Hex;
+  actions: string[];
+  handlerForSelectors: Hex[];
+}
+
+export interface BloxchainRoleMatrixRow {
+  roleName: string;
+  roleHash: Hex;
+  isProtected: boolean;
+  exists: boolean;
+  maxWallets: string;
+  members: BloxchainRoleMemberView[];
+  permissions: BloxchainPermissionView[];
+}
+
+export interface DecodedTransferIntent {
+  recipient: Address;
+  amountUsdc: string;
+}
+
+export interface BloxchainTxRecordView {
+  txId: string;
+  statusCode: number;
+  statusName: string;
+  releaseTime: string;
+  releaseAtIso: string;
+  requester: Address;
+  requesterEnsName: string;
+  target: Address;
+  executionSelector: Hex;
+  decodedTransfer?: DecodedTransferIntent;
+}
+
+export interface BloxchainTreasuryState {
+  configured: boolean;
+  setupReason?: string;
+  chainId: number;
+  accountAddress?: Address;
+  accountExplorerUrl?: string;
+  protocolVersion?: string;
+  owner?: Address;
+  recovery?: Address;
+  broadcasters?: Address[];
+  timeLockPeriodSec?: string;
+  sepoliaEthBalance?: string;
+  mockUsdcAddress: Address;
+  mockDaiAddress: Address;
+  mockUsdcDecimals: number;
+  mockUsdcBalance?: string;
+  whitelistedTargets: Address[];
+  readiness?: FlowReadiness;
+  roles: BloxchainRoleMatrixRow[];
+  contrarianStatus: {
+    ensName: string;
+    address: Address;
+    assignedRoleCount: number;
+    note: string;
+  };
+  pendingTransactions: BloxchainTxRecordView[];
+  recentTransactions: BloxchainTxRecordView[];
+  officialConfig: {
+    basicFactory: Address;
+    basicAccountImplementation: Address;
+    guardControllerDefinitions: Address;
+    runtimeRbacDefinitions: Address;
+    sendGasLimit: string;
+  };
+  actors: DeskBloxchainActors;
+}
+
+export interface AllowedTradeResult {
+  status: 'EXECUTED';
+  txHash: Hex;
+  explorerUrl: string;
+  accountAddress: Address;
+  txId?: string;
+  signerEnsName: string;
+  broadcasterEnsName: string;
+  recipient: Address;
+  amountUsdc: string;
+  treasuryBalanceBefore: string;
+  treasuryBalanceAfter: string;
+}
+
+export type RejectionDemoMode = 'rogue-target' | 'unauthorized-caller';
+
+export interface RejectedActionProof {
+  status: 'REJECTED_BY_GUARDRAIL';
+  mode: RejectionDemoMode;
+  accountAddress: Address;
+  callerAddress: Address;
+  callerEnsName: string;
+  targetContract: Address;
+  targetLabel: string;
+  functionSelector: Hex;
+  amountUsdc: string;
+  errorName: string;
+  explanation: string;
+  rawRevert?: Hex;
+  txHash?: Hex;
+  explorerUrl?: string;
+  onChainReceiptStatus?: 'reverted' | 'success';
+}
+
+export interface HoldRequestResult {
+  status: 'HELD_PENDING_TIMELOCK';
+  txHash: Hex;
+  explorerUrl: string;
+  accountAddress: Address;
+  txId: string;
+  releaseTime: string;
+  releaseAtIso: string;
+  requesterEnsName: string;
+  recipient: Address;
+  amountUsdc: string;
+}
+
+export interface CancelHoldResult {
+  status: 'CANCELLED';
+  txHash: Hex;
+  explorerUrl: string;
+  accountAddress: Address;
+  txId: string;
+  cancelledByEnsName: string;
+}
+
+function mapAddressToEnsName(address: Address, actors: DeskBloxchainActors): string {
+  const candidates = [actors.owner, actors.macro, actors.momentum, actors.risk, actors.contrarian];
+  const found = candidates.find((c) => isAddressEqual(c.address, address));
+  return found ? found.ensName : `${address.slice(0, 8)}...${address.slice(-4)}`;
+}
+
+function serializeOfficialConfig(cfg: OfficialSepoliaBloxchainConfig) {
+  return {
+    basicFactory: cfg.basicFactory,
+    basicAccountImplementation: cfg.basicAccountImplementation,
+    guardControllerDefinitions: cfg.guardControllerDefinitions,
+    runtimeRbacDefinitions: cfg.runtimeRbacDefinitions,
+    sendGasLimit: cfg.sendGasLimit.toString(),
+  };
+}
+
+function decodeMockUsdcTransferIntent(
+  executionSelector: Hex,
+  executionParams: Hex,
+  decimals: number,
+): DecodedTransferIntent | undefined {
+  if (executionSelector.toLowerCase() !== EngineBlox.ERC20_TRANSFER_SELECTOR.toLowerCase()) {
+    return undefined;
+  }
+  try {
+    const [recipient, amount] = decodeAbiParameters(
+      [{ type: 'address' }, { type: 'uint256' }],
+      executionParams,
+    );
+    return {
+      recipient,
+      amountUsdc: formatUnits(amount, decimals),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getTreasuryState(
+  explicitAccountAddress?: Address,
+): Promise<BloxchainTreasuryState> {
+  const publicClient = createSepoliaPublicClient();
+  const cfg = getOfficialSepoliaBloxchainConfig();
+  const actors = resolveDeskBloxchainActors();
+
+  let decimals = 6;
+  try {
+    decimals = Number(
+      await publicClient.readContract({
+        address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+        abi: MOCK_ERC20_ABI,
+        functionName: 'decimals',
+      }),
+    );
+  } catch {
+    decimals = 6;
+  }
+
+  let accountAddress: Address;
+  try {
+    accountAddress = explicitAccountAddress ?? (await resolveBasicAccountAddress(publicClient));
+  } catch (err) {
+    return {
+      configured: false,
+      setupReason: err instanceof Error ? err.message : String(err),
+      chainId: cfg.chainId,
+      mockUsdcAddress: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+      mockDaiAddress: SEPOLIA_ENSV2_ADDRESSES.MockDAI,
+      mockUsdcDecimals: decimals,
+      whitelistedTargets: [],
+      roles: [],
+      contrarianStatus: {
+        ensName: actors.contrarian.ensName,
+        address: actors.contrarian.address,
+        assignedRoleCount: 0,
+        note: 'Treasury not yet deployed.',
+      },
+      pendingTransactions: [],
+      recentTransactions: [],
+      officialConfig: serializeOfficialConfig(cfg),
+      actors,
+    };
+  }
+
+  const { secureOwnable, runtimeRbac, guardController } = createBloxchainWrappers({
+    publicClient,
+    accountAddress,
+    readAs: actors.owner.address,
+  });
+
+  const [
+    owner,
+    recovery,
+    broadcasters,
+    timeLockPeriodSec,
+    protocolVersion,
+    rawEthBalance,
+    rawUsdcBalance,
+    supportedRoles,
+    whitelistedTargets,
+    readiness,
+    pendingIds,
+    historyRecords,
+    contrarianRoles,
+  ] = await Promise.all([
+    secureOwnable.owner(),
+    secureOwnable.getRecovery(),
+    secureOwnable.getBroadcasters(),
+    secureOwnable.getTimeLockPeriodSec(),
+    secureOwnable.protocolVersion(),
+    publicClient.getBalance({ address: accountAddress }),
+    publicClient.readContract({
+      address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+      abi: MOCK_ERC20_ABI,
+      functionName: 'balanceOf',
+      args: [accountAddress],
+    }),
+    runtimeRbac.getSupportedRoles(actors.owner.address),
+    guardController.getFunctionWhitelistTargets(
+      EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
+      actors.owner.address,
+    ),
+    checkDeskExecutionReadiness(guardController),
+    guardController.getPendingTransactions(actors.owner.address),
+    guardController.getTransactionHistory(1n, 25n, actors.owner.address).catch(() => []),
+    runtimeRbac.getWalletRoles(actors.contrarian.address, actors.owner.address),
+  ]);
+
+  const roleSet = new Set(supportedRoles.map((r) => r.toLowerCase()));
+  const catalog = getBloxchainRoleCatalog();
+  const orderedRoles = [
+    catalog.OWNER_ROLE,
+    catalog.BROADCASTER_ROLE,
+    catalog.RECOVERY_ROLE,
+    catalog.RISK_APPROVER,
+    catalog.DESK_REQUESTER,
+  ];
+
+  const roles: BloxchainRoleMatrixRow[] = [];
+  for (const entry of orderedRoles) {
+    if (!roleSet.has(entry.hash.toLowerCase())) {
+      roles.push({
+        roleName: entry.name,
+        roleHash: entry.hash,
+        isProtected: entry.isProtected,
+        exists: false,
+        maxWallets: '0',
+        members: [],
+        permissions: [],
+      });
+      continue;
+    }
+
+    const [roleInfo, wallets, rawPerms] = await Promise.all([
+      runtimeRbac.getRole(entry.hash, actors.owner.address),
+      runtimeRbac.getAuthorizedWallets(entry.hash, actors.owner.address),
+      runtimeRbac.getActiveRolePermissions(entry.hash, actors.owner.address),
+    ]);
+
+    const permissions: BloxchainPermissionView[] = (
+      rawPerms as Array<{
+        functionSelector: Hex;
+        grantedActionsBitmap: number | bigint;
+        handlerForSelectors: readonly Hex[];
+      }>
+    ).map((perm) => {
+      const bitmap = fromContractValue(perm.grantedActionsBitmap);
+      return {
+        functionSelector: perm.functionSelector,
+        actions: getActionsFromBitmap(bitmap).map((a) => txActionName(a)),
+        handlerForSelectors: [...perm.handlerForSelectors],
+      };
+    });
+
+    roles.push({
+      roleName: roleInfo.roleName || entry.name,
+      roleHash: entry.hash,
+      isProtected: roleInfo.isProtected,
+      exists: true,
+      maxWallets: roleInfo.maxWallets.toString(),
+      members: wallets.map((addr) => ({
+        address: addr,
+        ensName: mapAddressToEnsName(addr, actors),
+      })),
+      permissions,
+    });
+  }
+
+  const formatRecord = (rec: {
+    txId: bigint;
+    status: number;
+    releaseTime: bigint;
+    params: {
+      requester: Address;
+      target: Address;
+      executionSelector: Hex;
+      executionParams: Hex;
+    };
+  }): BloxchainTxRecordView => ({
+    txId: rec.txId.toString(),
+    statusCode: Number(rec.status),
+    statusName: txStatusName(rec.status),
+    releaseTime: rec.releaseTime.toString(),
+    releaseAtIso:
+      rec.releaseTime > 0n
+        ? new Date(Number(rec.releaseTime) * 1000).toISOString()
+        : 'Immediate / N/A',
+    requester: rec.params.requester,
+    requesterEnsName: mapAddressToEnsName(rec.params.requester, actors),
+    target: rec.params.target,
+    executionSelector: rec.params.executionSelector,
+    decodedTransfer: decodeMockUsdcTransferIntent(
+      rec.params.executionSelector,
+      rec.params.executionParams,
+      decimals,
+    ),
+  });
+
+  const pendingRecordsRaw = await Promise.all(
+    pendingIds.map((id) => guardController.getTransaction(id, actors.owner.address)),
+  );
+
+  const pendingTransactions = pendingRecordsRaw
+    .map(formatRecord)
+    .sort((a, b) => Number(BigInt(b.txId) - BigInt(a.txId)));
+
+  const recentTransactions = [...historyRecords]
+    .map(formatRecord)
+    .sort((a, b) => Number(BigInt(b.txId) - BigInt(a.txId)))
+    .slice(0, 12);
+
+  return {
+    configured: true,
+    chainId: cfg.chainId,
+    accountAddress,
+    accountExplorerUrl: sepoliaAddressUrl(accountAddress),
+    protocolVersion,
+    owner,
+    recovery,
+    broadcasters,
+    timeLockPeriodSec: timeLockPeriodSec.toString(),
+    sepoliaEthBalance: formatEther(rawEthBalance),
+    mockUsdcAddress: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    mockDaiAddress: SEPOLIA_ENSV2_ADDRESSES.MockDAI,
+    mockUsdcDecimals: decimals,
+    mockUsdcBalance: formatUnits(rawUsdcBalance, decimals),
+    whitelistedTargets,
+    readiness,
+    roles,
+    contrarianStatus: {
+      ensName: actors.contrarian.ensName,
+      address: actors.contrarian.address,
+      assignedRoleCount: contrarianRoles.length,
+      note:
+        contrarianRoles.length === 0
+          ? 'Zero execution roles assigned — any trade attempt reverts NoPermission.'
+          : `Unexpected roles assigned: ${contrarianRoles.join(', ')}`,
+    },
+    pendingTransactions,
+    recentTransactions,
+    officialConfig: serializeOfficialConfig(cfg),
+    actors,
+  };
+}
+
+export async function executeAllowedTrade(input?: {
+  recipient?: string;
+  amountUsdc?: string;
+  accountAddress?: Address;
+}): Promise<AllowedTradeResult> {
+  const publicClient = createSepoliaPublicClient();
+  const actors = resolveDeskBloxchainActors();
+  const accountAddress = input?.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+
+  const targetRecipient: Address =
+    input?.recipient && isAddress(input.recipient) ? input.recipient : actors.macro.address;
+  const amountText = input?.amountUsdc?.trim() || '10';
+
+  const decimals = Number(
+    await publicClient.readContract({
+      address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+      abi: MOCK_ERC20_ABI,
+      functionName: 'decimals',
+    }),
+  );
+  const rawAmount = parseUnits(amountText, decimals);
+  if (rawAmount <= 0n) {
+    throw new Error('Trade amount must be greater than zero MockUSDC.');
+  }
+
+  const rawBalanceBefore = await publicClient.readContract({
+    address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    abi: MOCK_ERC20_ABI,
+    functionName: 'balanceOf',
+    args: [accountAddress],
+  });
+
+  if (rawBalanceBefore < rawAmount) {
+    throw new Error(
+      `Treasury BasicAccount (${accountAddress}) holds ${formatUnits(rawBalanceBefore, decimals)} MockUSDC, which is less than ${amountText} MockUSDC. Run \`pnpm blox:deploy\` to mint MockUSDC to the treasury.`,
+    );
+  }
+
+  const riskPrivateKey = getAgentPrivateKey('risk');
+  const broadcasterPrivateKey = getAgentPrivateKey('momentum');
+  const broadcasterWallet = createSepoliaWalletClient(broadcasterPrivateKey);
+
+  const { guardController: riskGuard, metaTxSigner } = createBloxchainWrappers({
+    publicClient,
+    accountAddress,
+    readAs: actors.owner.address,
+  });
+  const { guardController: broadcasterGuard } = createBloxchainWrappers({
+    publicClient,
+    accountAddress,
+    walletClient: broadcasterWallet,
+    readAs: actors.owner.address,
+  });
+
+  const executionParams = buildErc20TransferParams(targetRecipient, rawAmount);
+  const deadline = await metaTxDeadlineFor(publicClient, 600n);
+  const metaTxParams = await riskGuard.createMetaTxParams(
+    accountAddress,
+    GUARD_CONTROLLER_FUNCTION_SELECTORS.REQUEST_AND_APPROVE_EXECUTION_SELECTOR,
+    TxAction.SIGN_META_REQUEST_AND_APPROVE,
+    deadline,
+    0n,
+    actors.risk.address,
+  );
+
+  const unsigned = await metaTxSigner.createUnsignedMetaTransactionForNew(
+    {
+      requester: actors.risk.address,
+      target: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+      value: 0n,
+      gasLimit: 250_000n,
+      operationType: ERC20_TRANSFER_OPERATION,
+      executionSelector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
+      executionParams,
+    },
+    metaTxParams,
+  );
+
+  const signed = await metaTxSigner.signMetaTransaction(unsigned, actors.risk.address, riskPrivateKey);
+  const txRes = await broadcasterGuard.requestAndApproveExecution(signed, {
+    from: actors.momentum.address,
+  });
+  const receipt = await broadcasterGuard.waitForTransactionAndAssertInner(txRes, {
+    abi: ALL_ERROR_ABI,
+  });
+
+  const txId = txIdFromReceipt(receipt, { address: accountAddress });
+  const rawBalanceAfter = await publicClient.readContract({
+    address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    abi: MOCK_ERC20_ABI,
+    functionName: 'balanceOf',
+    args: [accountAddress],
+  });
+
+  return {
+    status: 'EXECUTED',
+    txHash: txRes.hash,
+    explorerUrl: sepoliaTxUrl(txRes.hash),
+    accountAddress,
+    txId: txId?.toString(),
+    signerEnsName: actors.risk.ensName,
+    broadcasterEnsName: actors.momentum.ensName,
+    recipient: targetRecipient,
+    amountUsdc: amountText,
+    treasuryBalanceBefore: formatUnits(rawBalanceBefore, decimals),
+    treasuryBalanceAfter: formatUnits(rawBalanceAfter, decimals),
+  };
+}
+
+export async function simulateAndProveRejectedAction(input: {
+  mode: RejectionDemoMode;
+  amountUsdc?: string;
+  broadcast?: boolean;
+  accountAddress?: Address;
+}): Promise<RejectedActionProof> {
+  const publicClient = createSepoliaPublicClient();
+  const actors = resolveDeskBloxchainActors();
+  const accountAddress = input.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+
+  const amountText = input.amountUsdc?.trim() || '25';
+  const decimals = 6;
+  const rawAmount = parseUnits(amountText, decimals);
+
+  const isRogueTarget = input.mode === 'rogue-target';
+  const caller = isRogueTarget ? actors.macro : actors.contrarian;
+  const callerKey = getAgentPrivateKey(isRogueTarget ? 'macro' : 'contrarian');
+  const targetContract = isRogueTarget
+    ? SEPOLIA_ENSV2_ADDRESSES.MockDAI
+    : SEPOLIA_ENSV2_ADDRESSES.MockUSDC;
+  const targetLabel = isRogueTarget
+    ? 'MockDAI (Non-Whitelisted Target)'
+    : 'MockUSDC (Whitelisted Target, Unauthorized Caller)';
+
+  const executionParams = buildErc20TransferParams(actors.contrarian.address, rawAmount);
+  const args = [
+    targetContract,
+    0n,
+    EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
+    executionParams,
+    250_000n,
+    ERC20_TRANSFER_OPERATION,
+  ] as const;
+
+  let errorName = 'GuardrailRejected';
+  let explanation = 'Action blocked by Bloxchain GuardController / EngineBlox.';
+  let rawRevert: Hex | undefined;
+
+  try {
+    await publicClient.simulateContract({
+      address: accountAddress,
+      abi: basicAccountAbi,
+      functionName: 'executeWithTimeLock',
+      args,
+      account: caller.address,
+    });
+    throw new Error('Expected guardrail revert did not occur during simulation!');
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Expected guardrail revert')) {
+      throw err;
+    }
+    const explained = explainError(err, { abi: ALL_ERROR_ABI });
+    errorName = explained.errorName || 'ContractFunctionRevertedError';
+    explanation = explained.message;
+    rawRevert = explained.raw;
+  }
+
+  let txHash: Hex | undefined;
+  let onChainReceiptStatus: 'reverted' | 'success' | undefined;
+  if (input.broadcast) {
+    const callerWallet = createSepoliaWalletClient(callerKey);
+    // Bypass simulateContract by sending with explicit gas so Sepolia records the on-chain revert proof.
+    txHash = await callerWallet.writeContract({
+      address: accountAddress,
+      abi: basicAccountAbi,
+      functionName: 'executeWithTimeLock',
+      args,
+      gas: 300_000n,
+    });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+    onChainReceiptStatus = receipt.status;
+    if (receipt.status !== 'reverted') {
+      throw new Error(`Expected reverted on-chain receipt for ${txHash}, got ${receipt.status}`);
+    }
+  }
+
+  return {
+    status: 'REJECTED_BY_GUARDRAIL',
+    mode: input.mode,
+    accountAddress,
+    callerAddress: caller.address,
+    callerEnsName: caller.ensName,
+    targetContract,
+    targetLabel,
+    functionSelector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
+    amountUsdc: amountText,
+    errorName,
+    explanation,
+    rawRevert,
+    txHash,
+    explorerUrl: txHash ? sepoliaTxUrl(txHash) : undefined,
+    onChainReceiptStatus,
+  };
+}
+
+export async function submitHoldRequest(input?: {
+  recipient?: string;
+  amountUsdc?: string;
+  accountAddress?: Address;
+}): Promise<HoldRequestResult> {
+  const publicClient = createSepoliaPublicClient();
+  const actors = resolveDeskBloxchainActors();
+  const accountAddress = input?.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+
+  const targetRecipient: Address =
+    input?.recipient && isAddress(input.recipient) ? input.recipient : actors.momentum.address;
+  const amountText = input?.amountUsdc?.trim() || '50';
+  const decimals = Number(
+    await publicClient.readContract({
+      address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+      abi: MOCK_ERC20_ABI,
+      functionName: 'decimals',
+    }),
+  );
+  const rawAmount = parseUnits(amountText, decimals);
+  if (rawAmount <= 0n) {
+    throw new Error('Hold amount must be greater than zero MockUSDC.');
+  }
+
+  const macroPrivateKey = getAgentPrivateKey('macro');
+  const macroWallet = createSepoliaWalletClient(macroPrivateKey);
+  const { guardController: macroGuard } = createBloxchainWrappers({
+    publicClient,
+    accountAddress,
+    walletClient: macroWallet,
+    readAs: actors.owner.address,
+  });
+
+  const executionParams = buildErc20TransferParams(targetRecipient, rawAmount);
+  const txRes = await macroGuard.executeWithTimeLock(
+    SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    0n,
+    EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
+    executionParams,
+    250_000n,
+    ERC20_TRANSFER_OPERATION,
+    { from: actors.macro.address },
+  );
+
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: txRes.hash });
+  const txId = txIdFromReceipt(receipt, { address: accountAddress });
+  if (txId === undefined) {
+    throw new Error(`Could not extract txId from executeWithTimeLock receipt (${txRes.hash}).`);
+  }
+
+  const record = await macroGuard.getTransaction(txId, actors.owner.address);
+  if (Number(record.status) !== TxStatus.PENDING) {
+    throw new Error(
+      `Expected TxStatus.PENDING after executeWithTimeLock, got ${txStatusName(record.status)}`,
+    );
+  }
+
+  return {
+    status: 'HELD_PENDING_TIMELOCK',
+    txHash: txRes.hash,
+    explorerUrl: sepoliaTxUrl(txRes.hash),
+    accountAddress,
+    txId: txId.toString(),
+    releaseTime: record.releaseTime.toString(),
+    releaseAtIso: new Date(Number(record.releaseTime) * 1000).toISOString(),
+    requesterEnsName: actors.macro.ensName,
+    recipient: targetRecipient,
+    amountUsdc: amountText,
+  };
+}
+
+export async function cancelHoldRequest(input: {
+  txId: string | bigint;
+  accountAddress?: Address;
+}): Promise<CancelHoldResult> {
+  const publicClient = createSepoliaPublicClient();
+  const actors = resolveDeskBloxchainActors();
+  const accountAddress = input.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+
+  const parsedTxId = typeof input.txId === 'bigint' ? input.txId : BigInt(input.txId);
+  const riskPrivateKey = getAgentPrivateKey('risk');
+  const riskWallet = createSepoliaWalletClient(riskPrivateKey);
+  const { guardController: riskGuard } = createBloxchainWrappers({
+    publicClient,
+    accountAddress,
+    walletClient: riskWallet,
+    readAs: actors.owner.address,
+  });
+
+  const txRes = await riskGuard.cancelTimeLockExecution(parsedTxId, { from: actors.risk.address });
+  await publicClient.waitForTransactionReceipt({ hash: txRes.hash });
+
+  const record = await riskGuard.getTransaction(parsedTxId, actors.owner.address);
+  if (Number(record.status) !== TxStatus.CANCELLED) {
+    throw new Error(
+      `Expected TxStatus.CANCELLED after cancelTimeLockExecution, got ${txStatusName(record.status)}`,
+    );
+  }
+
+  return {
+    status: 'CANCELLED',
+    txHash: txRes.hash,
+    explorerUrl: sepoliaTxUrl(txRes.hash),
+    accountAddress,
+    txId: parsedTxId.toString(),
+    cancelledByEnsName: actors.risk.ensName,
+  };
+}

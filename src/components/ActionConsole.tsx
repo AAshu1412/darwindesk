@@ -1,15 +1,23 @@
 'use client';
 
 import { useState } from 'react';
-import {
-  Activity,
-  Dna,
-  ExternalLink,
-  Loader2,
-  ShieldAlert,
-  ShieldCheck,
-} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Activity, Ban, CircleAlert, Dna, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AgentFleetItem } from '@/lib/ens/fleet';
+import { ActionCard } from './ui/ActionCard';
+import {
+  Button,
+  Card,
+  Code,
+  ExtLink,
+  FieldLabel,
+  SectionTitle,
+  Select,
+  TextInput,
+  TONE_TEXT,
+  cx,
+  type Tone,
+} from './ui/kit';
 
 export interface ConsoleLogItem {
   id: string;
@@ -19,6 +27,21 @@ export interface ConsoleLogItem {
   links?: Array<{ label: string; url: string }>;
   timestamp: string;
 }
+
+const LOG_STYLE: Record<ConsoleLogItem['kind'], { tone: Tone; label: string; Icon: typeof Activity }> = {
+  success: { tone: 'up', label: 'Allowed', Icon: ShieldCheck },
+  blocked: { tone: 'down', label: 'Reverted', Icon: Ban },
+  evolve: { tone: 'hold', label: 'Evolved', Icon: Dna },
+  error: { tone: 'down', label: 'Error', Icon: CircleAlert },
+};
+
+const LOG_DOT: Record<Tone, string> = {
+  up: 'bg-up/15 ring-up/30',
+  down: 'bg-down/15 ring-down/30',
+  hold: 'bg-hold/15 ring-hold/30',
+  neutral: 'bg-white/10 ring-white/20',
+  accent: 'bg-accent/15 ring-accent/30',
+};
 
 export function ActionConsole({
   agents,
@@ -158,196 +181,226 @@ export function ActionConsole({
     }
   }
 
-  return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 shadow-xl shadow-black/40">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-        <div>
-          <h2 className="text-base font-bold text-white">
-            Live Sepolia ENSv2 EAC & Evolution Console
-          </h2>
-          <p className="text-xs text-slate-400">
-            Execute real Sepolia transactions proving scoped PermissionedResolver EAC writes,
-            cross-agent tamper reverts, and on-chain subname pruning/spawning.
-          </p>
-        </div>
-      </div>
+  const locked = busyAction !== null || labels.length === 0;
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+  return (
+    <section className="space-y-6">
+      <SectionTitle
+        eyebrow="Real Sepolia transactions"
+        title="EAC & evolution console"
+        description="Execute real Sepolia transactions proving scoped PermissionedResolver EAC writes, cross-agent tamper reverts, and on-chain subname pruning/spawning."
+      />
+
+      <div className="grid gap-5 lg:grid-cols-3">
         {/* 1. Test Allowed Update */}
-        <div className="rounded-xl border border-emerald-500/25 bg-slate-950/60 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
-            <Activity className="h-4 w-4" /> 1. Test Allowed Update
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Agent signs <code className="text-emerald-200">setText(darwindesk.signal)</code> on its
-            own resolver proxy.
-          </p>
-          <div className="mt-3 space-y-2">
-            <select
+        <ActionCard
+          index={0}
+          step="01"
+          tone="up"
+          icon={<Activity className="h-[18px] w-[18px]" />}
+          title="Test allowed update"
+          outcome="Expected: transaction confirms"
+          description={
+            <>
+              Agent signs <Code>setText(darwindesk.signal)</Code> on its own resolver proxy.
+            </>
+          }
+        >
+          <div>
+            <FieldLabel htmlFor="eac-update-agent">Agent</FieldLabel>
+            <Select
+              id="eac-update-agent"
               value={selectedAgent}
               onChange={(e) => setSelectedAgent(e.target.value)}
-              disabled={busyAction !== null || labels.length === 0}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-emerald-500"
+              disabled={locked}
             >
               {labels.map((l) => (
                 <option key={l} value={l}>
                   {l}
                 </option>
               ))}
-            </select>
-            <input
+            </Select>
+          </div>
+          <div>
+            <FieldLabel htmlFor="eac-update-signal">Signal text</FieldLabel>
+            <TextInput
+              id="eac-update-signal"
               type="text"
               value={signalDraft}
               onChange={(e) => setSignalDraft(e.target.value)}
               placeholder="Optional custom signal text..."
               disabled={busyAction !== null}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500"
             />
-            <button
-              onClick={handleAllowedUpdate}
-              disabled={busyAction !== null || labels.length === 0}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
-            >
-              {busyAction === 'update' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ShieldCheck className="h-3.5 w-3.5" />
-              )}
-              Broadcast Allowed Update
-            </button>
           </div>
-        </div>
+          <Button
+            variant="up"
+            className="w-full"
+            onClick={handleAllowedUpdate}
+            disabled={locked}
+            busy={busyAction === 'update'}
+            icon={<ShieldCheck className="h-4 w-4" />}
+          >
+            Broadcast allowed update
+          </Button>
+        </ActionCard>
 
         {/* 2. Simulate Tamper Attack */}
-        <div className="rounded-xl border border-rose-500/25 bg-slate-950/60 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-rose-300">
-            <ShieldAlert className="h-4 w-4" /> 2. Simulate Tamper Attack
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Attacker tries overwriting another agent&apos;s <code className="text-rose-200">pnl</code>{' '}
-            (or its own protected <code className="text-rose-200">agent-context</code>).
-          </p>
-          <div className="mt-3 space-y-2">
-            <div className="grid grid-cols-2 gap-2">
-              <select
+        <ActionCard
+          index={1}
+          step="02"
+          tone="down"
+          icon={<ShieldAlert className="h-[18px] w-[18px]" />}
+          title="Simulate tamper attack"
+          outcome="Expected: reverted on-chain"
+          description={
+            <>
+              Attacker tries overwriting another agent&apos;s <Code>pnl</Code> (or its own protected{' '}
+              <Code>agent-context</Code>).
+            </>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div className="min-w-0">
+              <FieldLabel htmlFor="eac-attacker">From</FieldLabel>
+              <Select
+                id="eac-attacker"
                 value={attackerLabel}
                 onChange={(e) => setAttackerLabel(e.target.value)}
-                disabled={busyAction !== null || labels.length === 0}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-rose-500"
+                disabled={locked}
               >
                 {labels.map((l) => (
                   <option key={l} value={l}>
-                    From: {l}
+                    {l}
                   </option>
                 ))}
-              </select>
-              <select
+              </Select>
+            </div>
+            <div className="min-w-0">
+              <FieldLabel htmlFor="eac-target">Target</FieldLabel>
+              <Select
+                id="eac-target"
                 value={targetLabel}
                 onChange={(e) => setTargetLabel(e.target.value)}
-                disabled={busyAction !== null || labels.length === 0}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-rose-500"
+                disabled={locked}
               >
                 {labels.map((l) => (
                   <option key={l} value={l}>
-                    Target: {l}
+                    {l}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
-            <button
-              onClick={handleTamperAttack}
-              disabled={busyAction !== null || labels.length === 0}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-rose-600/90 px-3 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
-            >
-              {busyAction === 'tamper' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ShieldAlert className="h-3.5 w-3.5" />
-              )}
-              Simulate On-Chain Tamper
-            </button>
           </div>
-        </div>
+          <Button
+            variant="down"
+            className="w-full"
+            onClick={handleTamperAttack}
+            disabled={locked}
+            busy={busyAction === 'tamper'}
+            icon={<ShieldAlert className="h-4 w-4" />}
+          >
+            Simulate on-chain tamper
+          </Button>
+        </ActionCard>
 
         {/* 3. Prune & Spawn Evolution */}
-        <div className="rounded-xl border border-amber-500/25 bg-slate-950/60 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
-            <Dna className="h-4 w-4" /> 3. Prune & Spawn Evolution
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Revokes EAC, calls <code className="text-amber-200">UserRegistry.unregister()</code>, and
-            spawns next-gen subname live.
-          </p>
-          <div className="mt-3 space-y-2">
-            <select
+        <ActionCard
+          index={2}
+          step="03"
+          tone="hold"
+          icon={<Dna className="h-[18px] w-[18px]" />}
+          title="Prune & spawn evolution"
+          outcome="Expected: next generation goes live"
+          description={
+            <>
+              Revokes EAC, calls <Code>UserRegistry.unregister()</Code>, and spawns next-gen subname live.
+            </>
+          }
+        >
+          <div>
+            <FieldLabel htmlFor="eac-prune">Agent to prune</FieldLabel>
+            <Select
+              id="eac-prune"
               value={pruneLabel}
               onChange={(e) => setPruneLabel(e.target.value)}
-              disabled={busyAction !== null || labels.length === 0}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
+              disabled={locked}
             >
               {labels.map((l) => (
                 <option key={l} value={l}>
-                  Prune: {l}
+                  {l}
                 </option>
               ))}
-            </select>
-            <button
-              onClick={handleEvolve}
-              disabled={busyAction !== null || labels.length === 0}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-amber-500 disabled:opacity-50"
-            >
-              {busyAction === 'evolve' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Dna className="h-3.5 w-3.5" />
-              )}
-              Prune & Spawn Replacement
-            </button>
+            </Select>
           </div>
-        </div>
+          <Button
+            variant="hold"
+            className="w-full"
+            onClick={handleEvolve}
+            disabled={locked}
+            busy={busyAction === 'evolve'}
+            icon={<Dna className="h-4 w-4" />}
+          >
+            Prune & spawn replacement
+          </Button>
+        </ActionCard>
       </div>
 
       {/* Live Execution Proof Feed */}
       {logs.length > 0 && (
-        <div className="mt-4 space-y-2 border-t border-slate-800 pt-4">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            On-Chain Execution & Revert Proofs
+        <Card className="p-6" aria-live="polite">
+          <div className="mb-5 flex items-center justify-between">
+            <h3 className="text-[16px] font-semibold text-fg">On-chain execution & revert proofs</h3>
+            <span className="tnum text-[13.5px] text-fg-3">{logs.length} recent</span>
           </div>
-          {logs.map((item) => {
-            const border =
-              item.kind === 'success'
-                ? 'border-emerald-500/40 bg-emerald-950/20'
-                : item.kind === 'blocked'
-                  ? 'border-rose-500/40 bg-rose-950/20'
-                  : item.kind === 'evolve'
-                    ? 'border-amber-500/40 bg-amber-950/20'
-                    : 'border-red-500/40 bg-red-950/20';
-            return (
-              <div key={item.id} className={`rounded-xl border p-3 text-xs ${border}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-white">{item.title}</span>
-                  <span className="font-mono text-[11px] text-slate-400">{item.timestamp}</span>
-                </div>
-                <p className="mt-1 break-all font-mono text-[11px] text-slate-200">{item.details}</p>
-                {item.links && item.links.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {item.links.map((lnk) => (
-                      <a
-                        key={lnk.url}
-                        href={lnk.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900/80 px-2 py-0.5 font-mono text-[11px] text-sky-300 hover:border-sky-500"
-                      >
-                        {lnk.label} <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+          <ol className="relative space-y-1 before:absolute before:bottom-3 before:left-[17px] before:top-3 before:w-px before:bg-white/[0.08]">
+            <AnimatePresence initial={false}>
+              {logs.map((item) => {
+                const s = LOG_STYLE[item.kind];
+                return (
+                  <motion.li
+                    key={item.id}
+                    layout
+                    initial={{ opacity: 0, y: -12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+                    className="relative flex gap-4 rounded-2xl p-2 transition-colors hover:bg-white/[0.025]"
+                  >
+                    <span
+                      className={cx(
+                        'relative z-10 mt-0.5 inline-flex h-[22px] w-[22px] shrink-0 translate-x-[6px] items-center justify-center rounded-full bg-surface ring-1 ring-inset',
+                        LOG_DOT[s.tone],
+                        TONE_TEXT[s.tone],
+                      )}
+                    >
+                      <s.Icon className="h-3 w-3" />
+                    </span>
+                    <div className="min-w-0 flex-1 pl-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                        <span className="text-[15px] text-fg">
+                          <span className={cx('mr-2 font-medium', TONE_TEXT[s.tone])}>{s.label}</span>
+                          {item.title}
+                        </span>
+                        <span className="tnum font-mono text-[13px] text-fg-3">{item.timestamp}</span>
+                      </div>
+                      <p className="mt-1 break-all font-mono text-[13.5px] leading-relaxed text-fg-2">
+                        {item.details}
+                      </p>
+                      {item.links && item.links.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                          {item.links.map((lnk) => (
+                            <ExtLink key={lnk.url} href={lnk.url} className="text-[14px]">
+                              {lnk.label}
+                            </ExtLink>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </motion.li>
+                );
+              })}
+            </AnimatePresence>
+          </ol>
+        </Card>
       )}
     </section>
   );

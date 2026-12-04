@@ -1,14 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
   Clock,
-  ExternalLink,
   KeyRound,
-  Lock,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -25,12 +24,65 @@ import type {
   RejectionDemoMode,
 } from '@/lib/bloxchain/operations';
 import { sepoliaAddressUrl } from '@/lib/ens/addresses';
+import { ActionCard } from './ui/ActionCard';
+import {
+  Button,
+  Card,
+  Code,
+  CodeBlock,
+  Disclosure,
+  ExtLink,
+  FieldLabel,
+  HashChip,
+  Notice,
+  Pill,
+  Reveal,
+  SectionTitle,
+  Skeleton,
+  TextInput,
+  TONE_TEXT,
+  cx,
+  type Tone,
+} from './ui/kit';
+import { formatDuration, formatNumber, toNumber } from './ui/format';
+import { AnimatedNumber, HeroFigure, Meter, SegmentedBar, StatTile, type SegmentPart } from './ui/viz';
 
 type ActionResultBanner =
   | { kind: 'allowed'; data: AllowedTradeResult }
   | { kind: 'rejected'; data: RejectedActionProof }
   | { kind: 'hold'; data: HoldRequestResult }
   | { kind: 'cancel'; data: CancelHoldResult };
+
+const BANNER_STYLE: Record<ActionResultBanner['kind'], { tone: Tone; label: string }> = {
+  allowed: { tone: 'up', label: 'Executed' },
+  rejected: { tone: 'down', label: 'Reverted' },
+  hold: { tone: 'hold', label: 'Held' },
+  cancel: { tone: 'hold', label: 'Vetoed' },
+};
+
+function txStatusTone(status: string): Tone {
+  if (status === 'COMPLETED') return 'up';
+  if (status === 'PENDING') return 'hold';
+  // A cancellation is the risk officer's veto working as designed — not a failure.
+  if (status === 'CANCELLED') return 'neutral';
+  return 'down';
+}
+
+function titleCase(s: string): string {
+  return s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ');
+}
+
+/** Wall clock that ticks every `intervalMs` (client only). */
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
+    return () => window.clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+const AMOUNT_HINT = 'font-mono text-[13.5px] text-fg-3';
 
 export function BloxchainDashboard() {
   const [state, setState] = useState<BloxchainTreasuryState | null>(null);
@@ -140,488 +192,588 @@ export function BloxchainDashboard() {
     }
   }
 
-  return (
-    <div className="space-y-6">
-      {/* Header Banner */}
-      <header className="rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900/95 to-cyan-950/30 p-6 shadow-2xl shadow-black/50">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-xs font-medium text-cyan-300">
-              <Lock className="h-3.5 w-3.5" />
-              Phase 2 · Bloxchain Protocol (BasicAccount · RuntimeRBAC · GuardController) · Sepolia
-            </div>
-            <h1 className="mt-3 text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              DarwinDesk — Governed Agent Treasury
-            </h1>
-            <p className="mt-1 max-w-2xl text-sm text-slate-400">
-              Shared institutional treasury inside an official Bloxchain{' '}
-              <code className="text-slate-200">BasicAccount</code> clone enforcing EIP-712 risk-officer
-              cosigning, broadcaster relay, target allowlists, and a 24h timelock review queue.
-            </p>
-          </div>
+  const now = useNow(1000);
+  const periodSec = toNumber(state?.timeLockPeriodSec);
+  const ledgerParts: SegmentPart[] = (() => {
+    if (!state) return [];
+    const counts = new Map<string, number>();
+    for (const tx of state.recentTransactions) counts.set(tx.statusName, (counts.get(tx.statusName) ?? 0) + 1);
+    const order = (s: string) => (s === 'COMPLETED' ? 0 : s === 'PENDING' ? 1 : s === 'CANCELLED' ? 2 : 3);
+    return [...counts.entries()]
+      .sort((a, b) => order(a[0]) - order(b[0]))
+      .slice(0, 6)
+      .map(([status, value]) => ({ key: status, label: titleCase(status), value, tone: txStatusTone(status) }));
+  })();
 
-          <button
+  return (
+    <div className="space-y-12">
+      <SectionTitle
+        size="lg"
+        eyebrow="Phase 2 · Bloxchain Protocol (BasicAccount · RuntimeRBAC · GuardController) · Sepolia"
+        title="Treasury Guardrails"
+        description={
+          <>
+            Shared institutional treasury inside an official Bloxchain <Code>BasicAccount</Code> clone
+            enforcing EIP-712 risk-officer cosigning, broadcaster relay, target allowlists, and a 24h
+            timelock review queue.
+          </>
+        }
+        actions={
+          <Button
             onClick={() => void loadState()}
             disabled={loading || busyAction !== null}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-cyan-500/60 hover:text-white disabled:opacity-50"
+            busy={loading}
+            icon={<RefreshCw className="h-4 w-4" />}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {loading ? 'Syncing Bloxchain…' : 'Refresh Treasury State'}
-          </button>
-        </div>
+            {loading ? 'Syncing Bloxchain…' : 'Refresh treasury'}
+          </Button>
+        }
+      />
 
-        {/* Treasury Telemetry Strip */}
-        {state && state.configured && (
-          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-xs">
-              <div className="text-slate-400">Official BasicAccount Treasury</div>
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-slate-200">{state.accountAddress}</span>
-                {state.accountExplorerUrl && (
-                  <a
-                    href={state.accountExplorerUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="shrink-0 text-cyan-400 hover:text-cyan-300"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                EngineBlox v{state.protocolVersion || '1.1.0'}
-              </div>
+      {/* First-load skeleton */}
+      {loading && !state && (
+        <Card className="p-9" spotlight={false}>
+          <div aria-hidden className="grid gap-10 lg:grid-cols-[1.4fr_1fr_1fr]">
+            <div className="space-y-4">
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="h-16 w-64" />
             </div>
-
-            <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-xs">
-              <div className="text-slate-400">Treasury Balances (Sepolia)</div>
-              <div className="mt-1 font-mono text-sm font-bold text-emerald-300">
-                {state.mockUsdcBalance ?? '0'} MockUSDC
-              </div>
-              <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-                {Number(state.sepoliaEthBalance ?? '0').toFixed(4)} ETH gas reserve
-              </div>
+            <div className="space-y-4">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-9 w-40" />
             </div>
-
-            <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-xs">
-              <div className="text-slate-400">TimeLock Review Window</div>
-              <div className="mt-1 flex items-center gap-1.5 font-mono font-bold text-white">
-                <Clock className="h-3.5 w-3.5 text-amber-400" />
-                {state.timeLockPeriodSec}s (24h min)
-              </div>
-              <div className="mt-0.5 text-[11px] text-slate-500">
-                Queued holds require time-delay or veto
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-xs">
-              <div className="text-slate-400">Guardrail Flow Readiness</div>
-              <div className="mt-1 flex items-center gap-1.5 font-semibold">
-                {state.readiness?.open ? (
-                  <>
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    <span className="text-emerald-300">OPEN &amp; ENFORCED</span>
-                  </>
-                ) : (
-                  <>
-                    <AlertTriangle className="h-4 w-4 text-amber-400" />
-                    <span className="text-amber-300">Needs Policy Config</span>
-                  </>
-                )}
-              </div>
-              <div className="mt-0.5 text-[11px] text-slate-500">
-                {state.whitelistedTargets.length} target(s) allowlisted
-              </div>
+            <div className="space-y-4">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-9 w-32" />
             </div>
           </div>
-        )}
-      </header>
+        </Card>
+      )}
+
+      {/* Treasury KPI band */}
+      {state && state.configured && (
+        <Reveal>
+          <Card className="p-6 sm:p-9">
+            <div className="grid gap-10 lg:grid-cols-[1.4fr_1fr_1fr]">
+              <HeroFigure
+                label="Treasury balance · Sepolia"
+                value={
+                  <AnimatedNumber
+                    value={toNumber(state.mockUsdcBalance)}
+                    format={(n) => formatNumber(n, 2)}
+                  />
+                }
+                unit="MockUSDC"
+                caption={
+                  <span className="flex flex-wrap items-center gap-2">
+                    {state.accountAddress && (
+                      <HashChip
+                        label="BasicAccount"
+                        value={state.accountAddress}
+                        href={state.accountExplorerUrl ?? null}
+                        head={8}
+                        tail={6}
+                      />
+                    )}
+                    <span>EngineBlox v{state.protocolVersion || '1.1.0'}</span>
+                  </span>
+                }
+              />
+              <StatTile
+                label="Gas reserve"
+                value={
+                  <AnimatedNumber
+                    value={toNumber(state.sepoliaEthBalance)}
+                    format={(n) => n.toFixed(4)}
+                  />
+                }
+                unit="ETH"
+                footer="Sepolia ETH held by the treasury account"
+              />
+              <StatTile
+                icon={<Clock className="h-3.5 w-3.5" />}
+                label="Timelock review window"
+                value={formatDuration(periodSec)}
+                footer={`${state.timeLockPeriodSec}s (24h min) · queued holds require time-delay or veto`}
+              />
+            </div>
+
+            <div className="mt-9 flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-white/[0.06] pt-6 text-[14.5px] text-fg-2">
+              <span className="flex items-center gap-2">
+                Guardrail flow
+                {state.readiness?.open ? (
+                  <Pill tone="up" dot>
+                    <CheckCircle2 className="h-3 w-3" /> Open &amp; enforced
+                  </Pill>
+                ) : (
+                  <Pill tone="hold" dot>
+                    <AlertTriangle className="h-3 w-3" /> Needs policy config
+                  </Pill>
+                )}
+              </span>
+              <span>
+                <span className="tnum text-[16px] font-semibold text-fg">{state.whitelistedTargets.length}</span>{' '}
+                target(s) allowlisted
+              </span>
+              <span>
+                <span className="tnum text-[16px] font-semibold text-fg">{state.pendingTransactions.length}</span>{' '}
+                held for review
+              </span>
+              <span>
+                <span className="tnum text-[16px] font-semibold text-fg">{state.recentTransactions.length}</span>{' '}
+                recent records
+              </span>
+            </div>
+          </Card>
+        </Reveal>
+      )}
 
       {error && (
-        <section className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-sm text-rose-200">
-          <div className="flex items-center gap-2 font-semibold">
-            <ShieldAlert className="h-4 w-4 text-rose-400" />
-            Bloxchain Operation Error
-          </div>
-          <p className="mt-1 text-xs text-rose-200/90">{error}</p>
-        </section>
+        <Notice tone="down" icon={<ShieldAlert className="h-4 w-4" />} title="Bloxchain operation error">
+          {error}
+        </Notice>
       )}
 
       {/* Not Deployed Instructions */}
       {state && !state.configured && (
-        <section className="rounded-2xl border border-amber-500/40 bg-amber-950/20 p-6">
-          <div className="flex items-center gap-2 text-amber-300">
-            <TerminalSquare className="h-5 w-5" />
-            <h2 className="font-semibold">Bloxchain Treasury Not Deployed Yet</h2>
-          </div>
-          <p className="mt-2 text-sm text-slate-300">{state.setupReason}</p>
-          <pre className="mt-4 overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-4 text-xs text-cyan-300">
+        <Notice tone="hold" icon={<TerminalSquare className="h-4 w-4" />} title="Bloxchain treasury not deployed yet">
+          {state.setupReason}
+          <CodeBlock>
             {`pnpm blox:deploy\n# Add BLOXCHAIN_ACCOUNT_ADDRESS=... to .env.local\npnpm blox:configure\npnpm blox:verify`}
-          </pre>
-        </section>
+          </CodeBlock>
+        </Notice>
       )}
 
       {/* Live Execution Proof Banner */}
-      {banner && (
-        <section
-          className={`rounded-2xl border p-4 text-xs ${
-            banner.kind === 'allowed'
-              ? 'border-emerald-500/40 bg-emerald-950/25 text-emerald-100'
-              : banner.kind === 'rejected'
-                ? 'border-rose-500/40 bg-rose-950/25 text-rose-100'
-                : 'border-amber-500/40 bg-amber-950/25 text-amber-100'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              {banner.kind === 'allowed' && (
-                <>
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  Allowed Consensus Trade Executed via EIP-712 Meta-Tx
-                </>
-              )}
-              {banner.kind === 'rejected' && (
-                <>
-                  <Ban className="h-4 w-4 text-rose-400" />
-                  Guardrail Blocked Attack ({banner.data.errorName})
-                </>
-              )}
-              {banner.kind === 'hold' && (
-                <>
-                  <Clock className="h-4 w-4 text-amber-400" />
-                  Sensitive Trade Queued in 24h Timelock (txId #{banner.data.txId})
-                </>
-              )}
-              {banner.kind === 'cancel' && (
-                <>
-                  <XCircle className="h-4 w-4 text-amber-300" />
-                  Held Trade #{banner.data.txId} Cancelled by {banner.data.cancelledByEnsName}
-                </>
-              )}
-            </div>
-
-            {'explorerUrl' in banner.data && banner.data.explorerUrl && (
-              <a
-                href={banner.data.explorerUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/30 px-2.5 py-1 font-mono text-[11px] hover:bg-black/50"
-              >
-                Sepolia Etherscan <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-
-          {banner.kind === 'allowed' && (
-            <p className="mt-2 font-mono text-[11px] text-emerald-200/90">
-              Signer: {banner.data.signerEnsName} → Broadcaster: {banner.data.broadcasterEnsName} |
-              Sent {banner.data.amountUsdc} MockUSDC | Treasury: {banner.data.treasuryBalanceBefore}{' '}
-              → {banner.data.treasuryBalanceAfter} MockUSDC
-            </p>
-          )}
-          {banner.kind === 'rejected' && (
-            <p className="mt-2 font-mono text-[11px] text-rose-200/90">
-              Caller: {banner.data.callerEnsName} → Target: {banner.data.targetLabel} | Receipt:{' '}
-              {banner.data.onChainReceiptStatus ?? 'simulated'} | {banner.data.explanation}
-            </p>
-          )}
-          {banner.kind === 'hold' && (
-            <p className="mt-2 font-mono text-[11px] text-amber-200/90">
-              Requester: {banner.data.requesterEnsName} | Amount: {banner.data.amountUsdc} MockUSDC
-              | Release Time: {banner.data.releaseAtIso}
-            </p>
-          )}
-        </section>
-      )}
+      <AnimatePresence mode="popLayout">
+        {banner && (
+          <motion.div
+            key={`${banner.kind}-${'txId' in banner.data ? banner.data.txId : ''}-${'explorerUrl' in banner.data ? banner.data.explorerUrl : ''}`}
+            initial={{ opacity: 0, y: 16, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <Card className="p-6" aria-live="polite">
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+                <div
+                  className={cx(
+                    'inline-flex shrink-0 items-center gap-2 text-[26px] font-semibold tracking-[-0.03em]',
+                    TONE_TEXT[BANNER_STYLE[banner.kind].tone],
+                  )}
+                >
+                  {banner.kind === 'allowed' && <CheckCircle2 className="h-6 w-6" />}
+                  {banner.kind === 'rejected' && <Ban className="h-6 w-6" />}
+                  {banner.kind === 'hold' && <Clock className="h-6 w-6" />}
+                  {banner.kind === 'cancel' && <XCircle className="h-6 w-6" />}
+                  {BANNER_STYLE[banner.kind].label}
+                </div>
+                <div className="min-w-0 flex-1 sm:border-l sm:border-white/[0.07] sm:pl-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[15.5px] font-medium text-fg">
+                      {banner.kind === 'allowed' && 'Allowed Consensus Trade Executed via EIP-712 Meta-Tx'}
+                      {banner.kind === 'rejected' && <>Guardrail Blocked Attack ({banner.data.errorName})</>}
+                      {banner.kind === 'hold' && <>Sensitive Trade Queued in 24h Timelock (txId #{banner.data.txId})</>}
+                      {banner.kind === 'cancel' && (
+                        <>
+                          Held Trade #{banner.data.txId} Cancelled by {banner.data.cancelledByEnsName}
+                        </>
+                      )}
+                    </div>
+                    {'explorerUrl' in banner.data && banner.data.explorerUrl && (
+                      <ExtLink href={banner.data.explorerUrl}>Sepolia Etherscan</ExtLink>
+                    )}
+                  </div>
+                  {banner.kind === 'allowed' && (
+                    <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[13.5px] leading-relaxed text-fg-2">
+                      Signer: {banner.data.signerEnsName} → Broadcaster: {banner.data.broadcasterEnsName} | Sent{' '}
+                      {banner.data.amountUsdc} MockUSDC | Treasury: {banner.data.treasuryBalanceBefore} →{' '}
+                      {banner.data.treasuryBalanceAfter} MockUSDC
+                    </p>
+                  )}
+                  {banner.kind === 'rejected' && (
+                    <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[13.5px] leading-relaxed text-fg-2">
+                      Caller: {banner.data.callerEnsName} → Target: {banner.data.targetLabel} | Receipt:{' '}
+                      {banner.data.onChainReceiptStatus ?? 'simulated'} | {banner.data.explanation}
+                    </p>
+                  )}
+                  {banner.kind === 'hold' && (
+                    <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[13.5px] leading-relaxed text-fg-2">
+                      Requester: {banner.data.requesterEnsName} | Amount: {banner.data.amountUsdc} MockUSDC | Release
+                      Time: {banner.data.releaseAtIso}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </Card>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Interactive Guardrail Console */}
       {state && state.configured && (
-        <section className="grid gap-4 lg:grid-cols-3">
-          {/* Card 1: Allowed Meta-Tx Execution */}
-          <div className="rounded-2xl border border-emerald-500/30 bg-slate-900/90 p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
-              <ShieldCheck className="h-4 w-4" />
-              1. Allowed Consensus Trade
-            </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              <code className="text-slate-200">{state.actors.risk.ensName}</code> signs raw EIP-712
-              approval; <code className="text-slate-200">{state.actors.momentum.ensName}</code>{' '}
-              broadcasts <code className="text-slate-200">requestAndApproveExecution</code> on
-              whitelisted MockUSDC.
-            </p>
-            <div className="mt-4 flex items-center gap-2">
-              <input
-                type="text"
-                value={amountUsdc}
-                onChange={(e) => setAmountUsdc(e.target.value)}
-                aria-label="Allowed trade MockUSDC amount"
-                className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
-              />
-              <span className="text-xs text-slate-400">MockUSDC</span>
-            </div>
-            <button
-              onClick={() => void runAllowedTrade()}
-              disabled={busyAction !== null || !state.readiness?.open}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+        <section className="space-y-6">
+          <SectionTitle
+            eyebrow="GuardController · live Sepolia"
+            title="Guardrail console"
+            description="Each action broadcasts a real transaction. The policy decides the outcome — not the UI."
+          />
+          <div className="grid gap-5 lg:grid-cols-3">
+            {/* Card 1: Allowed Meta-Tx Execution */}
+            <ActionCard
+              index={0}
+              step="01"
+              tone="up"
+              icon={<ShieldCheck className="h-[18px] w-[18px]" />}
+              title="Allowed consensus trade"
+              outcome="Expected: executes via EIP-712 meta-tx"
+              description={
+                <>
+                  <Code>{state.actors.risk.ensName}</Code> signs raw EIP-712 approval;{' '}
+                  <Code>{state.actors.momentum.ensName}</Code> broadcasts{' '}
+                  <Code>requestAndApproveExecution</Code> on whitelisted MockUSDC.
+                </>
+              }
             >
-              <Send className="h-3.5 w-3.5" />
-              {busyAction === 'allowed'
-                ? 'Signing & Broadcasting…'
-                : 'Execute Allowed Consensus Trade'}
-            </button>
-          </div>
+              <div>
+                <FieldLabel htmlFor="blox-allowed-amount">Amount</FieldLabel>
+                <div className="relative">
+                  <TextInput
+                    id="blox-allowed-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={amountUsdc}
+                    onChange={(e) => setAmountUsdc(e.target.value)}
+                    aria-label="Allowed trade MockUSDC amount"
+                    className="tnum pr-24 text-[16px] font-medium"
+                  />
+                  <span className={cx('absolute right-3.5 top-1/2 -translate-y-1/2', AMOUNT_HINT)}>MockUSDC</span>
+                </div>
+              </div>
+              <Button
+                variant="up"
+                className="w-full"
+                onClick={() => void runAllowedTrade()}
+                disabled={busyAction !== null || !state.readiness?.open}
+                busy={busyAction === 'allowed'}
+                icon={<Send className="h-4 w-4" />}
+              >
+                {busyAction === 'allowed' ? 'Signing & Broadcasting…' : 'Execute allowed consensus trade'}
+              </Button>
+            </ActionCard>
 
-          {/* Card 2: Rejected Attacks */}
-          <div className="rounded-2xl border border-rose-500/30 bg-slate-900/90 p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-rose-300">
-              <Ban className="h-4 w-4" />
-              2. Rogue Action Proofs (Reverted)
-            </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              Broadcast real Sepolia transactions proving{' '}
-              <code className="text-slate-200">GuardController</code> blocks non-whitelisted
-              contracts (<code className="text-slate-200">TargetNotWhitelisted</code>) and rogue
-              callers (<code className="text-slate-200">NoPermission</code>).
-            </p>
-            <div className="mt-4 space-y-2.5">
-              <button
+            {/* Card 2: Rejected Attacks */}
+            <ActionCard
+              index={1}
+              step="02"
+              tone="down"
+              icon={<Ban className="h-[18px] w-[18px]" />}
+              title="Rogue action proofs"
+              outcome="Expected: reverted on-chain"
+              description={
+                <>
+                  Broadcast real Sepolia transactions proving <Code>GuardController</Code> blocks
+                  non-whitelisted contracts (<Code>TargetNotWhitelisted</Code>) and rogue callers (
+                  <Code>NoPermission</Code>).
+                </>
+              }
+            >
+              <Button
+                variant="down"
+                className="w-full"
                 onClick={() => void runRejectProof('rogue-target')}
                 disabled={busyAction !== null}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-900/50 disabled:opacity-50"
+                busy={busyAction === 'reject:rogue-target'}
+                icon={<ShieldAlert className="h-4 w-4" />}
               >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                {busyAction === 'reject:rogue-target'
-                  ? 'Broadcasting Rogue Target…'
-                  : 'Trigger Rogue Target (MockDAI)'}
-              </button>
-              <button
+                {busyAction === 'reject:rogue-target' ? 'Broadcasting Rogue Target…' : 'Trigger rogue target (MockDAI)'}
+              </Button>
+              <Button
+                variant="secondary"
+                className="w-full"
                 onClick={() => void runRejectProof('unauthorized-caller')}
                 disabled={busyAction !== null}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-900/50 disabled:opacity-50"
+                busy={busyAction === 'reject:unauthorized-caller'}
+                icon={<KeyRound className="h-4 w-4" />}
               >
-                <KeyRound className="h-3.5 w-3.5" />
-                {busyAction === 'reject:unauthorized-caller'
-                  ? 'Broadcasting Unauthorized…'
-                  : `Trigger Unauthorized (${state.actors.contrarian.ensName})`}
-              </button>
-            </div>
-          </div>
+                <span className="min-w-0 break-words">
+                  {busyAction === 'reject:unauthorized-caller'
+                    ? 'Broadcasting Unauthorized…'
+                    : `Trigger unauthorized (${state.actors.contrarian.ensName})`}
+                </span>
+              </Button>
+            </ActionCard>
 
-          {/* Card 3: Timelock Hold */}
-          <div className="rounded-2xl border border-amber-500/30 bg-slate-900/90 p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
-              <Clock className="h-4 w-4" />
-              3. Review-Before-Settle Hold
-            </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              <code className="text-slate-200">{state.actors.macro.ensName}</code> submits a trade
-              into <code className="text-slate-200">executeWithTimeLock</code>, holding funds for
-              86,400s until risk approval or cancellation.
-            </p>
-            <div className="mt-4 flex items-center gap-2">
-              <input
-                type="text"
-                value={holdAmountUsdc}
-                onChange={(e) => setHoldAmountUsdc(e.target.value)}
-                aria-label="Timelock hold MockUSDC amount"
-                className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-amber-500 focus:outline-none"
-              />
-              <span className="text-xs text-slate-400">MockUSDC</span>
-            </div>
-            <button
-              onClick={() => void runHoldSubmit()}
-              disabled={busyAction !== null || !state.readiness?.open}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-amber-500 disabled:opacity-50"
+            {/* Card 3: Timelock Hold */}
+            <ActionCard
+              index={2}
+              step="03"
+              tone="hold"
+              icon={<Clock className="h-[18px] w-[18px]" />}
+              title="Review-before-settle hold"
+              outcome="Expected: queued for 24h review"
+              description={
+                <>
+                  <Code>{state.actors.macro.ensName}</Code> submits a trade into <Code>executeWithTimeLock</Code>,
+                  holding funds for 86,400s until risk approval or cancellation.
+                </>
+              }
             >
-              <Clock className="h-3.5 w-3.5" />
-              {busyAction === 'hold'
-                ? 'Submitting Timelock Hold…'
-                : 'Submit Sensitive Trade (Hold for Review)'}
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* Pending Timelock Queue */}
-      {state && state.configured && (
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
-              Pending Timelock Review Queue ({state.pendingTransactions.length})
-            </h2>
-            <span className="font-mono text-xs text-slate-500">
-              Risk Officer ({state.actors.risk.ensName}) holds veto power
-            </span>
-          </div>
-
-          {state.pendingTransactions.length === 0 ? (
-            <p className="mt-3 text-xs text-slate-500">
-              No trades currently held in timelock. Submit a sensitive trade above to inspect a live{' '}
-              <code className="text-slate-300">TxStatus.PENDING</code> record.
-            </p>
-          ) : (
-            <div className="mt-3 space-y-2.5">
-              {state.pendingTransactions.map((tx) => (
-                <div
-                  key={tx.txId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-slate-950/70 p-3.5 text-xs"
-                >
-                  <div>
-                    <div className="flex items-center gap-2 font-mono font-semibold text-amber-300">
-                      <span>txId #{tx.txId}</span>
-                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px]">
-                        {tx.statusName}
-                      </span>
-                      {tx.decodedTransfer && (
-                        <span className="text-white">{tx.decodedTransfer.amountUsdc} MockUSDC</span>
-                      )}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-400">
-                      Requester: {tx.requesterEnsName} | Release: {tx.releaseAtIso}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => void runCancelHold(tx.txId)}
-                    disabled={busyAction !== null}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-950/50 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-50"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    {busyAction === `cancel:${tx.txId}`
-                      ? 'Cancelling…'
-                      : 'Cancel Held Trade (Risk Veto)'}
-                  </button>
+              <div>
+                <FieldLabel htmlFor="blox-hold-amount">Amount</FieldLabel>
+                <div className="relative">
+                  <TextInput
+                    id="blox-hold-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={holdAmountUsdc}
+                    onChange={(e) => setHoldAmountUsdc(e.target.value)}
+                    aria-label="Timelock hold MockUSDC amount"
+                    className="tnum pr-24 text-[16px] font-medium"
+                  />
+                  <span className={cx('absolute right-3.5 top-1/2 -translate-y-1/2', AMOUNT_HINT)}>MockUSDC</span>
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
+              <Button
+                variant="hold"
+                className="w-full"
+                onClick={() => void runHoldSubmit()}
+                disabled={busyAction !== null || !state.readiness?.open}
+                busy={busyAction === 'hold'}
+                icon={<Clock className="h-4 w-4" />}
+              >
+                {busyAction === 'hold' ? 'Submitting Timelock Hold…' : 'Submit sensitive trade for review'}
+              </Button>
+            </ActionCard>
+          </div>
         </section>
       )}
 
-      {/* Role & Whitelist Matrix */}
+      {/* Timelock queue + ledger */}
       {state && state.configured && (
-        <section className="grid gap-5 lg:grid-cols-3">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 lg:col-span-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
-              RuntimeRBAC Role &amp; ENSv2 Identity Matrix
-            </h2>
-            <div className="mt-3 space-y-3">
-              {state.roles.map((role) => (
-                <div
-                  key={role.roleHash}
-                  className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-white">{role.roleName}</span>
-                      {role.isProtected && (
-                        <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-300">
-                          PROTECTED
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-mono text-[11px] text-emerald-300">
-                      {role.members.map((m) => m.ensName).join(', ') || 'No members'}
-                    </div>
-                  </div>
-                  <div className="mt-2 space-y-1">
-                    {role.permissions.map((perm) => (
-                      <div
-                        key={`${role.roleHash}-${perm.functionSelector}`}
-                        className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400"
+        <div className="grid gap-5 lg:grid-cols-[1.45fr_1fr]">
+          <Reveal>
+            <Card className="h-full p-6 sm:p-7">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">
+                  Timelock review queue{' '}
+                  <span className="tnum text-fg-3">({state.pendingTransactions.length})</span>
+                </h3>
+                <span className="text-[13.5px] text-fg-3">
+                  Risk officer ({state.actors.risk.ensName}) holds veto power
+                </span>
+              </div>
+
+              {state.pendingTransactions.length === 0 ? (
+                <div className="mt-8 flex flex-col items-center py-8 text-center">
+                  <span className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.04] ring-1 ring-inset ring-white/[0.08]">
+                    <Clock className="h-5 w-5 text-fg-3" />
+                  </span>
+                  <p className="mt-4 max-w-sm text-[14.5px] leading-relaxed text-fg-2">
+                    No trades currently held in timelock. Submit a sensitive trade above to inspect a live{' '}
+                    <Code>TxStatus.PENDING</Code> record.
+                  </p>
+                </div>
+              ) : (
+                <ul className="mt-5 space-y-3">
+                  {state.pendingTransactions.map((tx) => {
+                    const releaseMs = Date.parse(tx.releaseAtIso);
+                    const remainingSec = Math.max(0, (releaseMs - now) / 1000);
+                    const elapsed = periodSec > 0 ? Math.min(periodSec, Math.max(0, periodSec - remainingSec)) : 0;
+                    return (
+                      <motion.li
+                        key={tx.txId}
+                        layout
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-2xl bg-white/[0.025] p-4 ring-1 ring-inset ring-white/[0.05]"
                       >
-                        <span className="text-slate-300">{perm.functionSelector}</span>
-                        <span>→</span>
-                        <span className="text-cyan-300">{perm.actions.join(', ')}</span>
-                      </div>
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="tnum font-mono text-[14.5px] text-fg-2">txId #{tx.txId}</span>
+                              <Pill tone="hold" dot pulse>
+                                {tx.statusName}
+                              </Pill>
+                            </div>
+                            {tx.decodedTransfer && (
+                              <div className="mt-2 text-[26px] font-semibold leading-none tracking-[-0.03em] text-fg">
+                                {tx.decodedTransfer.amountUsdc}{' '}
+                                <span className="text-[14.5px] font-medium tracking-normal text-fg-2">MockUSDC</span>
+                              </div>
+                            )}
+                            <div className="mt-2 text-[13.5px] text-fg-3">Requester: {tx.requesterEnsName}</div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[13px] text-fg-3">Releases in</div>
+                            <div className="tnum mt-1 text-[20px] font-semibold tracking-[-0.02em] text-hold-text">
+                              {remainingSec > 0 ? formatDuration(remainingSec) : 'Ready'}
+                            </div>
+                            <div className="tnum mt-0.5 text-[12.5px] text-fg-3" title={tx.releaseAtIso}>
+                              {new Date(releaseMs).toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+                        {periodSec > 0 && (
+                          <Meter
+                            value={elapsed}
+                            max={periodSec}
+                            tone="hold"
+                            className="mt-4"
+                            label="Share of the review window elapsed"
+                          />
+                        )}
+                        <div className="mt-4 flex justify-end">
+                          <Button
+                            variant="down"
+                            size="sm"
+                            onClick={() => void runCancelHold(tx.txId)}
+                            disabled={busyAction !== null}
+                            busy={busyAction === `cancel:${tx.txId}`}
+                            icon={<XCircle className="h-3.5 w-3.5" />}
+                          >
+                            {busyAction === `cancel:${tx.txId}` ? 'Cancelling…' : 'Cancel held trade (risk veto)'}
+                          </Button>
+                        </div>
+                      </motion.li>
+                    );
+                  })}
+                </ul>
+              )}
+            </Card>
+          </Reveal>
+
+          <Reveal delay={0.08}>
+            <Card className="h-full p-6 sm:p-7">
+              <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">
+                TxRecord ledger <span className="tnum text-fg-3">({state.recentTransactions.length})</span>
+              </h3>
+              <p className="mt-1 text-[14px] text-fg-3">Outcome of recent treasury records</p>
+              <SegmentedBar parts={ledgerParts} className="mt-5" />
+              {state.recentTransactions.length === 0 ? (
+                <p className="mt-6 text-[14.5px] text-fg-3">No executed/queued records yet.</p>
+              ) : (
+                <table className="mt-6 w-full text-[14px]">
+                  <caption className="sr-only">Recent treasury transaction records</caption>
+                  <thead>
+                    <tr className="text-left text-[13px] text-fg-3">
+                      <th className="pb-2 font-medium">Tx</th>
+                      <th className="pb-2 font-medium">Requester</th>
+                      <th className="pb-2 text-right font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {state.recentTransactions.slice(0, 6).map((tx) => (
+                      <tr key={`hist-${tx.txId}`} className="transition-colors hover:bg-white/[0.02]">
+                        <td className="tnum py-2.5 font-mono text-fg-2">#{tx.txId}</td>
+                        <td className="max-w-0 truncate py-2.5 text-fg">{tx.requesterEnsName}</td>
+                        <td className="py-2.5 text-right">
+                          <Pill tone={txStatusTone(tx.statusName)}>{titleCase(tx.statusName)}</Pill>
+                        </td>
+                      </tr>
                     ))}
-                  </div>
-                </div>
-              ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          </Reveal>
+        </div>
+      )}
 
-              {/* Isolated Contrarian Proof Card */}
-              <div className="rounded-xl border border-rose-500/30 bg-rose-950/15 p-3.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-rose-300">
-                    {state.contrarianStatus.ensName} (Isolated / Restricted)
-                  </span>
-                  <span className="font-mono text-[11px] text-rose-300">
-                    {state.contrarianStatus.assignedRoleCount} roles
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-slate-400">{state.contrarianStatus.note}</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Allowlisted Targets & Recent History */}
-          <div className="space-y-5">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 text-xs">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
-                GuardController Target Allowlist
-              </h2>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Selector <code className="text-slate-300">0xa9059cbb</code> (
-                <code className="text-slate-300">transfer(address,uint256)</code>)
-              </p>
-              <div className="mt-3 space-y-2">
-                {state.whitelistedTargets.map((target) => (
-                  <div
-                    key={target}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 font-mono text-[11px]"
-                  >
-                    <span className="truncate text-emerald-300">MockUSDC ({target})</span>
-                    <a
-                      href={sepoliaAddressUrl(target)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="shrink-0 text-emerald-400"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </div>
-                ))}
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-950/20 px-3 py-2 font-mono text-[11px]">
-                  <span className="truncate text-rose-300">
-                    MockDAI ({state.mockDaiAddress}) — Blocked
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 text-xs">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
-                Recent TxRecord Ledger ({state.recentTransactions.length})
-              </h2>
-              <div className="mt-3 space-y-2">
-                {state.recentTransactions.length === 0 ? (
-                  <p className="text-slate-500">No executed/queued records yet.</p>
-                ) : (
-                  state.recentTransactions.slice(0, 6).map((tx) => (
-                    <div
-                      key={`hist-${tx.txId}`}
-                      className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[11px]"
-                    >
-                      <span className="text-slate-300">
-                        #{tx.txId} · {tx.requesterEnsName}
-                      </span>
-                      <span
-                        className={
-                          tx.statusName === 'COMPLETED'
-                            ? 'text-emerald-400'
-                            : tx.statusName === 'PENDING'
-                              ? 'text-amber-400'
-                              : 'text-rose-400'
-                        }
-                      >
-                        {tx.statusName}
+      {/* Roles + allowlist */}
+      {state && state.configured && (
+        <div className="grid gap-5 lg:grid-cols-[1.45fr_1fr]">
+          <Reveal>
+            <Card className="h-full p-6 sm:p-7">
+              <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">
+                RuntimeRBAC role &amp; ENSv2 identity matrix
+              </h3>
+              <p className="mt-1 text-[14px] text-fg-3">Who can do what — expand a role for its function selectors</p>
+              <ul className="mt-5 divide-y divide-white/[0.05]">
+                {state.roles.map((role) => (
+                  <li key={role.roleHash} className="py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="font-mono text-[14.5px] font-medium text-fg">{role.roleName}</span>
+                        {role.isProtected && <Pill tone="outline">Protected</Pill>}
+                      </div>
+                      <span className="tnum text-[13.5px] text-fg-3">
+                        {role.permissions.length} permission{role.permissions.length === 1 ? '' : 's'}
                       </span>
                     </div>
-                  ))
-                )}
+                    <div className="mt-1 text-[14px] text-up-text">
+                      {role.members.map((m) => m.ensName).join(', ') || <span className="text-fg-3">No members</span>}
+                    </div>
+                    {role.permissions.length > 0 && (
+                      <Disclosure label="Function selectors" className="mt-1">
+                        <ul className="space-y-1.5 pb-1">
+                          {role.permissions.map((perm) => (
+                            <li
+                              key={`${role.roleHash}-${perm.functionSelector}`}
+                              className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-3 font-mono text-[13px]"
+                            >
+                              <span className="text-fg">{perm.functionSelector}</span>
+                              <span className="break-words text-fg-3">{perm.actions.join(', ')}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </Disclosure>
+                    )}
+                  </li>
+                ))}
+              </ul>
+
+              {/* Isolated Contrarian Proof */}
+              <div className="mt-3 flex gap-3.5 rounded-2xl bg-down/[0.07] p-4 ring-1 ring-inset ring-down/20">
+                <Ban className="mt-0.5 h-4 w-4 shrink-0 text-down-text" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[14.5px] font-medium text-fg">
+                      {state.contrarianStatus.ensName} <span className="text-down-text">(Isolated / Restricted)</span>
+                    </span>
+                    <Pill tone="down">{state.contrarianStatus.assignedRoleCount} roles</Pill>
+                  </div>
+                  <p className="mt-1 text-[14px] leading-relaxed text-fg-2">{state.contrarianStatus.note}</p>
+                </div>
               </div>
-            </div>
-          </div>
-        </section>
+            </Card>
+          </Reveal>
+
+          <Reveal delay={0.08}>
+            <Card className="h-full p-6 sm:p-7">
+              <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">GuardController target allowlist</h3>
+              <p className="mt-1 font-mono text-[13px] text-fg-3">
+                Selector 0xa9059cbb (transfer(address,uint256))
+              </p>
+              <ul className="mt-5 space-y-2.5">
+                {state.whitelistedTargets.map((target) => (
+                  <li
+                    key={target}
+                    className="flex items-center justify-between gap-3 rounded-2xl bg-up/[0.07] p-3.5 ring-1 ring-inset ring-up/20"
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-up-text" aria-label="allowed" />
+                      <span className="min-w-0">
+                        <span className="block text-[14.5px] font-medium text-fg">MockUSDC</span>
+                        <span className="block truncate font-mono text-[12.5px] text-fg-3">{target}</span>
+                      </span>
+                    </span>
+                    <ExtLink href={sepoliaAddressUrl(target)} iconOnly />
+                  </li>
+                ))}
+                <li className="flex items-center gap-2.5 rounded-2xl bg-down/[0.07] p-3.5 ring-1 ring-inset ring-down/20">
+                  <Ban className="h-4 w-4 shrink-0 text-down-text" aria-label="blocked" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[14.5px] font-medium text-fg">
+                      MockDAI <span className="text-down-text">— Blocked</span>
+                    </span>
+                    <span className="block truncate font-mono text-[12.5px] text-fg-3">{state.mockDaiAddress}</span>
+                  </span>
+                </li>
+              </ul>
+            </Card>
+          </Reveal>
+        </div>
       )}
     </div>
   );

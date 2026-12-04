@@ -1,16 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { motion } from 'motion/react';
 import {
-  Activity,
   AlertTriangle,
   ArrowRightLeft,
-  Bot,
-  CheckCircle2,
+  Check,
   Coins,
-  ExternalLink,
   Flame,
+  Gauge,
   Layers,
+  Minus,
   Newspaper,
   Play,
   RefreshCw,
@@ -18,6 +18,8 @@ import {
   ShieldCheck,
   Sparkles,
   Trophy,
+  Waves,
+  X,
   Zap,
 } from 'lucide-react';
 import type { AutonomousRoundResult } from '@/lib/agents/debate';
@@ -27,8 +29,37 @@ import type { DeskHederaAccountView } from '@/lib/hedera/accounts';
 import type { SaucePoolQuote } from '@/lib/hedera/defi';
 import type { MirrorHcsMessage } from '@/lib/hedera/hcs';
 import type { LiveMarketIntelligence, SupportedMarketAsset } from '@/lib/hedera/market-data';
-
-type AgentRoleKey = 'macro' | 'momentum' | 'contrarian' | 'risk';
+import {
+  Button,
+  Card,
+  Code,
+  Disclosure,
+  ExtLink,
+  Notice,
+  Pill,
+  Reveal,
+  SectionTitle,
+  Segmented,
+  Skeleton,
+  TONE_BG,
+  TONE_TEXT,
+  cx,
+  type Tone,
+} from './ui/kit';
+import { formatConsensusTime, formatUsd, toNumber } from './ui/format';
+import {
+  AgentAvatar,
+  AnimatedNumber,
+  Delta,
+  HeroFigure,
+  Meter,
+  MeterList,
+  SegmentedBar,
+  StatTile,
+  type MeterRow,
+  type SegmentPart,
+} from './ui/viz';
+import { AGENT_ROLES, ROLE_IDENTITY, type AgentRoleKey } from './ui/roles';
 
 interface HederaStateResponse {
   network: string;
@@ -48,49 +79,63 @@ interface HederaStateResponse {
   checkedAt: string;
 }
 
-const AGENT_LABELS: Record<AgentRoleKey, { title: string; style: string }> = {
-  macro: { title: 'Macro Strategist', style: 'Regime & BTC/ETH Catalysts' },
-  momentum: { title: 'Momentum Alpha', style: 'Breakout & Liquidity Flows' },
-  contrarian: { title: 'Contrarian Revert', style: 'Crowding & Mean-Reversion' },
-  risk: { title: 'Risk Guardian', style: 'Volatility & Treasury Caps' },
-};
-
 const SCENARIO_OPTIONS: Array<{
   id: RoundScenarioMode;
   label: string;
   subtitle: string;
+  tone: Tone;
 }> = [
   {
     id: 'normal',
     label: 'Live Consensus Trade',
     subtitle: 'x402 + LLM Debate + SaucerSwap + Bloxchain Meta-Tx + ENSv2 + HCS',
+    tone: 'up',
   },
   {
     id: 'oversized-hold',
     label: 'Oversized Trade -> Bloxchain Hold',
     subtitle: 'Risk holds trade; Bloxchain queues 24h Timelock Hold',
+    tone: 'hold',
   },
   {
     id: 'rogue-block',
     label: 'Rogue Agent -> Bloxchain Reject',
     subtitle: 'Simulated rogue contract call rejected on-chain via PolicyGuard',
+    tone: 'down',
   },
 ];
 
-function stanceBadgeClass(stance: 'BUY' | 'SELL' | 'HOLD'): string {
-  if (stance === 'BUY') return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
-  if (stance === 'SELL') return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
-  return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
+const ASSETS: SupportedMarketAsset[] = ['HBAR', 'ETH', 'BTC'];
+
+const PIPELINE = ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'SaucerSwap + Bloxchain', 'ENSv2 + HCS Proof'];
+
+function stanceTone(stance: 'BUY' | 'SELL' | 'HOLD'): Tone {
+  if (stance === 'BUY') return 'up';
+  if (stance === 'SELL') return 'down';
+  return 'hold';
 }
 
-function verdictBadgeClass(verdict: AutonomousRoundResult['decision']['verdict']): string {
-  if (verdict === 'EXECUTE_NORMAL') {
-    return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
-  }
-  if (verdict === 'HOLD_OVERSIZED') {
-    return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
-  }
-  return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+function verdictTone(verdict: AutonomousRoundResult['decision']['verdict']): Tone {
+  if (verdict === 'EXECUTE_NORMAL') return 'up';
+  if (verdict === 'HOLD_OVERSIZED') return 'hold';
+  return 'down';
+}
+
+const VERDICT_LABEL: Record<string, string> = {
+  EXECUTE_NORMAL: 'Execute',
+  HOLD_OVERSIZED: 'Hold for review',
+  BLOCK_ROGUE: 'Blocked',
+};
+
+function decisionTone(decision: string): Tone {
+  if (decision.includes('EXECUTE')) return 'up';
+  if (decision.includes('HOLD')) return 'hold';
+  if (decision.includes('BLOCK') || decision.includes('REJECT')) return 'down';
+  return 'neutral';
+}
+
+function formatPrice(n: number): string {
+  return n < 1 ? `$${n.toFixed(4)}` : formatUsd(n);
 }
 
 function formatSwapNumber(raw: string, decimals?: number): string {
@@ -98,6 +143,116 @@ function formatSwapNumber(raw: string, decimals?: number): string {
   if (!Number.isFinite(numeric)) return String(raw);
   if (typeof decimals === 'number') return numeric.toFixed(decimals);
   return Number(numeric.toFixed(6)).toString();
+}
+
+/**
+ * Turns a raw revert message (often hundreds of hex characters) into one
+ * readable line plus, when the node returned one, the decoded revert reason.
+ */
+function summarizeError(raw: string): { headline: string; reason: string | null } {
+  const shortHex = (h: string) => `${h.slice(0, 8)}…${h.slice(-4)}`;
+  const first = raw.split('|')[0] ?? raw;
+  let headline = first
+    .replace(/\(\s*0x[0-9a-fA-F]{24,}\s*\)/g, '')
+    .replace(/0x[0-9a-fA-F]{24,}/g, shortHex)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (headline.length > 140) headline = `${headline.slice(0, 139)}…`;
+  const match = raw.match(/error=([^|(]+)/i);
+  const reason = match
+    ? match[1]
+        .replace(/^\S\s+(?=[A-Z])/, '') // drop a stray ABI length byte before the decoded string
+        .trim()
+    : null;
+  return { headline: headline || 'Transaction failed', reason: reason && reason !== headline ? reason : null };
+}
+
+/** Failed receipt: readable summary, explicit "no receipt" note, raw error tucked away. */
+function FailureDetail({ message }: { message: string }) {
+  const { headline, reason } = summarizeError(message);
+  // Only offer the raw text when it holds more than the summary already shows.
+  const hasMoreDetail = message.trim() !== headline && message.trim() !== reason;
+  return (
+    <div className="space-y-2">
+      <div className="rounded-xl bg-down/10 p-3 ring-1 ring-inset ring-down/25">
+        <div className="text-[14px] font-medium leading-snug text-down-text">{reason ?? headline}</div>
+        {reason && <div className="mt-1 text-[13px] leading-snug text-fg-2">{headline}</div>}
+        <div className="mt-2 text-[13px] text-fg-3">No explorer receipt — this step did not settle.</div>
+      </div>
+      {hasMoreDetail && (
+      <Disclosure label="Raw error">
+        <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 p-3 font-mono text-[12.5px] leading-relaxed text-fg-2">
+          {message}
+        </pre>
+      </Disclosure>
+      )}
+    </div>
+  );
+}
+
+/** One node of the five-step on-chain receipt pipeline. */
+function ReceiptStep({
+  step,
+  state,
+  icon,
+  title,
+  index,
+  last = false,
+  children,
+}: {
+  step: number;
+  state: 'ok' | 'skipped' | 'failed';
+  icon: ReactNode;
+  title: string;
+  index: number;
+  last?: boolean;
+  children: ReactNode;
+}) {
+  const tone: Tone = state === 'ok' ? 'up' : state === 'skipped' ? 'hold' : 'down';
+  const StatusIcon = state === 'ok' ? Check : state === 'skipped' ? Minus : X;
+  return (
+    <motion.li
+      className="relative min-w-0"
+      initial={{ opacity: 0, y: 16 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true }}
+      transition={{ duration: 0.6, delay: index * 0.1, ease: [0.16, 1, 0.3, 1] }}
+    >
+      <div className="flex items-center">
+        <span
+          className={cx(
+            'relative z-10 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full ring-1 ring-inset',
+            state === 'ok' && 'bg-up/15 ring-up/40',
+            state === 'skipped' && 'bg-hold/15 ring-hold/40',
+            state === 'failed' && 'bg-down/15 ring-down/40',
+            TONE_TEXT[tone],
+          )}
+          role="img"
+          aria-label={`Step ${step}: ${state}`}
+        >
+          <StatusIcon className="h-4 w-4" strokeWidth={2.5} />
+        </span>
+        {!last && (
+          <motion.span
+            aria-hidden
+            className="hidden h-px flex-1 origin-left bg-gradient-to-r from-white/25 to-white/5 xl:block"
+            initial={{ scaleX: 0 }}
+            whileInView={{ scaleX: 1 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.8, delay: 0.2 + index * 0.1, ease: [0.16, 1, 0.3, 1] }}
+          />
+        )}
+      </div>
+      <div className="mt-4 pr-4">
+        <div className="flex items-center gap-1.5 text-[13.5px] text-fg-3">
+          {icon}
+          Step {step}
+        </div>
+        <div className="mt-1 text-[15.5px] font-semibold text-fg">{title}</div>
+        <div className="mt-2 min-w-0 space-y-2 text-[14px] text-fg-2 [overflow-wrap:anywhere]">{children}</div>
+      </div>
+    </motion.li>
+  );
 }
 
 export function TradingDesk({
@@ -239,722 +394,819 @@ export function TradingDesk({
   const activePool = lastRound?.poolQuote ?? hederaState?.poolQuote ?? null;
   const ensAgents = fleetSnapshot?.agents ?? [];
   const verifiedEnsip25Count = ensAgents.filter((a) => a.ensip25?.verified).length;
+  const headlines = activeIntel?.headlines.slice(0, 3) ?? [];
+
+  const quote = activeIntel ? activeIntel.prices[selectedAsset] : null;
+  const otherAssets = ASSETS.filter((a) => a !== selectedAsset);
+  const alignRate = backingStats.rounds > 0 ? backingStats.aligned / backingStats.rounds : 0;
+
+  const voteParts: SegmentPart[] = lastRound
+    ? (['BUY', 'HOLD', 'SELL'] as const).map((stance) => ({
+        key: stance,
+        label: stance === 'BUY' ? 'Buy' : stance === 'HOLD' ? 'Hold' : 'Sell',
+        value: lastRound.votes.filter((v) => v.stance === stance).length,
+        tone: stanceTone(stance),
+      }))
+    : [];
+
+  const confidenceRows: MeterRow[] = lastRound
+    ? lastRound.votes.map((v) => ({
+        key: v.agent,
+        label: (
+          <span className="flex items-center gap-2.5">
+            <AgentAvatar kind={ROLE_IDENTITY[v.agent].shape} size="sm" />
+            <span className="capitalize">{v.agent}</span>
+          </span>
+        ),
+        sublabel: `${v.stance} · ${v.proposedAmountHbar} HBAR`,
+        value: v.confidence,
+        max: 100,
+        display: `${v.confidence}%`,
+        tone: stanceTone(v.stance),
+      }))
+    : [];
+
+  const walletAccounts = AGENT_ROLES.map((role) => ({
+    role,
+    acct: hederaState?.accounts.find((a) => a.roleKey === role),
+  }));
+  const maxHbar = Math.max(1, ...walletAccounts.map((w) => toNumber(w.acct?.hbarBalance)));
+  const walletRows: MeterRow[] = walletAccounts.map(({ role, acct }) => ({
+    key: role,
+    label: (
+      <span className="flex items-center gap-2.5">
+        <AgentAvatar kind={ROLE_IDENTITY[role].shape} size="sm" />
+        <span className="capitalize">{role}</span>
+      </span>
+    ),
+    sublabel: (
+      <span className="font-mono">
+        {acct?.accountId ?? 'Unfunded'}
+        {acct && toNumber(acct.sauceBalance) > 0 ? ` · ${toNumber(acct.sauceBalance).toFixed(4)} SAUCE` : ''}
+      </span>
+    ),
+    value: toNumber(acct?.hbarBalance),
+    max: maxHbar,
+    display: acct ? `${toNumber(acct.hbarBalance).toFixed(2)} ℏ` : '0 ℏ',
+    tone: 'neutral',
+  }));
 
   return (
-    <div className="space-y-6">
-      {/* Unified Tri-Protocol Header */}
-      <section className="rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/25 p-6 shadow-xl">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] font-medium">
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-emerald-300">
-                <Layers className="h-3 w-3" />
-                ENSv2 Sepolia ({ensAgents.length} agents · {verifiedEnsip25Count} ENSIP-25)
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 text-cyan-300">
-                <ShieldCheck className="h-3 w-3" />
-                Bloxchain BasicAccount PolicyGuard
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-violet-300">
-                <Zap className="h-3 w-3" />
-                Hedera Testnet (SaucerSwap + Blocky402 + HCS)
-              </span>
-            </div>
-
-            <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              DarwinDesk <span className="text-emerald-400">Live Autonomous Trading Desk</span>
-            </h1>
-            <p className="mt-1 max-w-3xl text-sm text-slate-400">
-              AI trading desk agents pay for live market intelligence via Blocky402 x402 on Hedera
-              testnet, debate across 4 independent strategies, execute swaps on SaucerSwap under
-              Sepolia Bloxchain guardrails, update ENSv2 signals, and anchor proofs to HCS.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => void loadHederaState()}
-              disabled={loadingState}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingState ? 'animate-spin' : ''}`} />
-              Refresh Desk
-            </button>
-            {hederaState?.hcsTopicId && hederaState.hcsTopicUrl && (
-              <a
-                href={hederaState.hcsTopicUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/10 px-3.5 py-2 text-xs font-semibold text-violet-300 transition hover:bg-violet-500/20"
+    <div className="space-y-12">
+      {/* ── Header ─────────────────────────────────────────────────────── */}
+      <div className="space-y-5">
+        <SectionTitle
+          size="lg"
+          eyebrow="DarwinDesk · Tri-protocol autonomous desk"
+          title="Live Autonomous Trading Desk"
+          description="AI trading desk agents pay for live market intelligence via Blocky402 x402 on Hedera testnet, debate across 4 independent strategies, execute swaps on SaucerSwap under Sepolia Bloxchain guardrails, update ENSv2 signals, and anchor proofs to HCS."
+          actions={
+            <>
+              <Button
+                onClick={() => void loadHederaState()}
+                disabled={loadingState}
+                busy={loadingState}
+                icon={<RefreshCw className="h-4 w-4" />}
               >
-                HCS Topic {hederaState.hcsTopicId}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
+                Refresh desk
+              </Button>
+              {hederaState?.hcsTopicId && hederaState.hcsTopicUrl && (
+                <ExtLink href={hederaState.hcsTopicUrl} className="px-2">
+                  HCS Topic {hederaState.hcsTopicId}
+                </ExtLink>
+              )}
+            </>
+          }
+        />
+        <div className="flex flex-wrap gap-2">
+          <Pill tone="neutral" dot>
+            <Layers className="h-3 w-3" />
+            ENSv2 Sepolia · {ensAgents.length} agents · {verifiedEnsip25Count} ENSIP-25
+          </Pill>
+          <Pill tone="neutral" dot>
+            <ShieldCheck className="h-3 w-3" />
+            Bloxchain BasicAccount PolicyGuard
+          </Pill>
+          <Pill tone="neutral" dot>
+            <Zap className="h-3 w-3" />
+            Hedera Testnet · SaucerSwap + Blocky402 + HCS
+          </Pill>
         </div>
+      </div>
 
-        {/* Network Diagnostics Strip */}
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500">
-              SaucerSwap V1 Pool (HBAR/SAUCE)
-            </div>
-            <div className="mt-1 font-mono text-sm font-semibold text-white">
-              {activePool
-                ? `0.1 HBAR = ${Number(activePool.expectedOutSauce).toFixed(4)} SAUCE`
-                : 'Loading pool quote...'}
-            </div>
-            <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-              Router {hederaState?.routerId ?? '0.0.19264'} · Token {hederaState?.sauceTokenId ?? '0.0.1183558'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500">
-              Blocky402 x402 Facilitator
-            </div>
-            <div className="mt-1 font-mono text-sm font-semibold text-emerald-300">
-              {hederaState?.blockyFeePayer
-                ? `Fee Payer ${hederaState.blockyFeePayer}`
-                : 'hedera:testnet ready'}
-            </div>
-            <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-              Paywall: GET /api/intel/signal (0.001 HBAR)
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500">
-              Backed Agent Alignment Score
-            </div>
-            <div className="mt-1 flex items-center gap-2 font-mono text-sm font-semibold text-amber-300">
-              <Trophy className="h-4 w-4 text-amber-400" />
-              {backingStats.aligned} / {backingStats.rounds} aligned rounds
-            </div>
-            <div className="mt-0.5 text-[11px] text-slate-400">
-              Currently backing{' '}
-              <span className="font-mono text-emerald-300">
-                {backedAgent}.{fleetSnapshot?.parentDomain ?? 'darwindesk.eth'}
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500">
-              Dual-Chain Guardrails & Evolution
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={onOpenBloxchainTab}
-                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
-              >
-                <ShieldCheck className="h-3 w-3" />
-                Inspect Guardrails
-              </button>
-              <button
-                type="button"
-                onClick={onOpenEnsTab}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20"
-              >
-                <Flame className="h-3 w-3" />
-                Prune Worst Agent & Spawn v2
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {stateError && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200">
-          {stateError}
-        </div>
-      )}
+      {stateError && <Notice tone="down" title="Hedera state error">{stateError}</Notice>}
 
       {/* Setup Banner if Hedera accounts or HCS topic are not yet bootstrapped */}
       {!loadingState && hederaState && !hederaState.bootstrapped && (
-        <section className="rounded-2xl border border-amber-500/40 bg-amber-950/20 p-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-              <div className="space-y-1.5 text-xs text-amber-100">
-                <div className="text-sm font-semibold text-amber-200">
-                  Hedera Testnet Bootstrap Required Before Running Live Swaps & HCS Rounds
-                </div>
-                <p className="text-amber-200/80">
-                  Fund <code className="font-mono">DESK_OWNER</code> (EVM alias) at{' '}
-                  <a
-                    href="https://portal.hedera.com/faucet"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline"
-                  >
-                    portal.hedera.com/faucet
-                  </a>{' '}
-                  (or set <code className="font-mono">HEDERA_OPERATOR_ID</code> &{' '}
-                  <code className="font-mono">HEDERA_OPERATOR_KEY</code>), then run{' '}
-                  <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono">
-                    pnpm hedera:bootstrap
-                  </code>{' '}
-                  and add the printed <code className="font-mono">HEDERA_HCS_TOPIC_ID</code> to{' '}
-                  <code className="font-mono">.env</code>.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
+        <Notice
+          tone="hold"
+          icon={<AlertTriangle className="h-4 w-4" />}
+          title="Hedera Testnet bootstrap required before running live swaps & HCS rounds"
+        >
+          Fund <Code>DESK_OWNER</Code> (EVM alias) at{' '}
+          <a
+            href="https://portal.hedera.com/faucet"
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent underline underline-offset-2"
+          >
+            portal.hedera.com/faucet
+          </a>{' '}
+          (or set <Code>HEDERA_OPERATOR_ID</Code> &amp; <Code>HEDERA_OPERATOR_KEY</Code>), then run{' '}
+          <Code>pnpm hedera:bootstrap</Code> and add the printed <Code>HEDERA_HCS_TOPIC_ID</Code> to{' '}
+          <Code>.env</Code>.
+        </Notice>
       )}
 
-      {/* Live Market & RSS Ticker */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              Live Spot Feed
-            </span>
-            {activeIntel ? (
-              (['HBAR', 'ETH', 'BTC'] as SupportedMarketAsset[]).map((sym) => {
-                const quote = activeIntel.prices[sym];
-                const positive = quote.change24hPct >= 0;
-                return (
-                  <div
-                    key={sym}
-                    className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs"
-                  >
-                    <span className="font-mono font-semibold text-white">{sym}</span>
-                    <span className="font-mono text-slate-200">
-                      ${quote.priceUsd < 1 ? quote.priceUsd.toFixed(4) : quote.priceUsd.toLocaleString()}
-                    </span>
-                    <span
-                      className={`font-mono text-[11px] font-semibold ${
-                        positive ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {positive ? '+' : ''}
-                      {quote.change24hPct.toFixed(2)}%
-                    </span>
+      {/* ── Market ─────────────────────────────────────────────────────── */}
+      <Reveal>
+        <Card className="overflow-hidden">
+          <div className="grid lg:grid-cols-[1.55fr_1fr]">
+            <div className="p-6 sm:p-9">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2 text-[14.5px] text-fg-2">
+                  <span className="relative inline-flex h-2 w-2">
+                    <span className="absolute inset-0 animate-ping rounded-full bg-up opacity-60" />
+                    <span className="relative h-2 w-2 rounded-full bg-up" />
+                  </span>
+                  Live spot feed
+                </div>
+                <Segmented
+                  ariaLabel="Target asset"
+                  layoutId="asset-pick"
+                  size="sm"
+                  value={selectedAsset}
+                  onChange={setSelectedAsset}
+                  options={ASSETS.map((a) => ({ value: a, label: a }))}
+                />
+              </div>
+
+              <div className="mt-8">
+                {quote ? (
+                  <HeroFigure
+                    label={`${selectedAsset} / USD · target asset for the next round`}
+                    value={<AnimatedNumber key={selectedAsset} value={quote.priceUsd} format={formatPrice} />}
+                    delta={<Delta value={quote.change24hPct} size="md" />}
+                    caption="24h change · CoinGecko / Binance"
+                  />
+                ) : (
+                  <div className="space-y-4" aria-label="Fetching CoinGecko / Binance ticker...">
+                    <Skeleton className="h-4 w-48" />
+                    <Skeleton className="h-16 w-72" />
+                    <p className="text-[14px] text-fg-3">Fetching CoinGecko / Binance ticker...</p>
                   </div>
-                );
-              })
-            ) : (
-              <span className="text-xs text-slate-500">Fetching CoinGecko / Binance ticker...</span>
-            )}
-          </div>
-
-          {activeIntel && (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px]">
-                Regime: <strong className="text-white">{activeIntel.sentiment}</strong>
-              </span>
-              <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px]">
-                Vol Est: {activeIntel.realizedVolatilityPct}%
-              </span>
-            </div>
-          )}
-        </div>
-
-        {activeIntel && activeIntel.headlines.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              <Newspaper className="h-3 w-3" />
-              RSS Catalysts:
-            </span>
-            {activeIntel.headlines.slice(0, 3).map((headline, idx) => (
-              <a
-                key={`${headline.source}-${idx}`}
-                href={headline.link || '#'}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex max-w-md items-center gap-1.5 truncate rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-emerald-500/40 hover:text-emerald-300"
-              >
-                <span className="font-semibold text-cyan-400">[{headline.source}]</span>
-                <span className="truncate">{headline.title}</span>
-              </a>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Round Controls & Trigger */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Asset + Backed Agent */}
-          <div className="space-y-4 lg:col-span-5">
-            <div>
-              <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                1. Choose Target Asset
+                )}
               </div>
-              <div className="flex gap-2">
-                {(['HBAR', 'ETH', 'BTC'] as SupportedMarketAsset[]).map((asset) => (
-                  <button
-                    key={asset}
-                    type="button"
-                    onClick={() => setSelectedAsset(asset)}
-                    className={`flex-1 rounded-xl border px-3 py-2 font-mono text-xs font-semibold transition ${
-                      selectedAsset === asset
-                        ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                        : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {asset}
-                  </button>
+
+              {activeIntel && (
+                <div className="mt-8 grid grid-cols-2 gap-3">
+                  {otherAssets.map((sym) => {
+                    const q = activeIntel.prices[sym];
+                    return (
+                      <button
+                        key={sym}
+                        type="button"
+                        onClick={() => setSelectedAsset(sym)}
+                        className="group/asset rounded-2xl bg-white/[0.025] p-4 text-left ring-1 ring-inset ring-white/[0.05] transition-colors hover:bg-white/[0.05]"
+                      >
+                        <div className="flex items-center justify-between text-[14px] text-fg-2">
+                          {sym}
+                          <Delta value={q.change24hPct} />
+                        </div>
+                        <div className="mt-1.5 text-[22px] font-semibold tracking-[-0.025em] text-fg">
+                          {formatPrice(q.priceUsd)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-px border-t border-white/[0.06] bg-white/[0.06] lg:border-l lg:border-t-0">
+              <div className="bg-surface p-6">
+                <StatTile
+                  icon={<Gauge className="h-3.5 w-3.5" />}
+                  label="Market regime"
+                  value={activeIntel ? activeIntel.sentiment.charAt(0) + activeIntel.sentiment.slice(1).toLowerCase() : '—'}
+                  footer="Derived from 24h moves & headlines"
+                />
+              </div>
+              <div className="bg-surface p-6">
+                <StatTile
+                  icon={<Waves className="h-3.5 w-3.5" />}
+                  label="Realized volatility"
+                  value={
+                    activeIntel ? (
+                      <AnimatedNumber value={activeIntel.realizedVolatilityPct} format={(n) => n.toFixed(2)} />
+                    ) : (
+                      '—'
+                    )
+                  }
+                  unit={activeIntel ? '%' : undefined}
+                  footer="Vol estimate feeding the risk agent"
+                />
+              </div>
+              <div className="bg-surface p-6">
+                <StatTile
+                  icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+                  label="SaucerSwap V1 · 0.1 HBAR buys"
+                  value={activePool ? Number(activePool.expectedOutSauce).toFixed(4) : '—'}
+                  unit={activePool ? 'SAUCE' : undefined}
+                  footer={
+                    <span className="font-mono">
+                      Router {hederaState?.routerId ?? '0.0.19264'} · Token {hederaState?.sauceTokenId ?? '0.0.1183558'}
+                    </span>
+                  }
+                />
+              </div>
+              <div className="bg-surface p-6">
+                <StatTile
+                  icon={<Coins className="h-3.5 w-3.5" />}
+                  label="Blocky402 x402 · price per signal"
+                  value="0.001"
+                  unit="HBAR"
+                  footer={
+                    <span className="font-mono">
+                      {hederaState?.blockyFeePayer ? `Fee payer ${hederaState.blockyFeePayer}` : 'hedera:testnet ready'}
+                    </span>
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
+          {headlines.length > 0 && (
+            <div className="border-t border-white/[0.06] px-6 py-5 sm:px-9">
+              <div className="mb-3 flex items-center gap-1.5 text-[13.5px] text-fg-3">
+                <Newspaper className="h-3.5 w-3.5" /> RSS catalysts
+              </div>
+              <ul className="grid gap-x-6 gap-y-2 md:grid-cols-3">
+                {headlines.map((headline, idx) => (
+                  <li key={`${headline.source}-${idx}`} className="min-w-0">
+                    <a
+                      href={headline.link || '#'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="group/news block rounded-xl p-2 -m-2 transition-colors hover:bg-white/[0.03]"
+                    >
+                      <span className="text-[13px] font-medium text-fg-3">{headline.source}</span>
+                      <span className="mt-0.5 line-clamp-2 block text-[14.5px] leading-snug text-fg-2 transition-colors group-hover/news:text-fg">
+                        {headline.title}
+                      </span>
+                    </a>
+                  </li>
                 ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                2. Back an Agent (User Conviction Pick)
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {(['macro', 'momentum', 'contrarian', 'risk'] as AgentRoleKey[]).map((role) => (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => setBackedAgent(role)}
-                    className={`rounded-xl border px-2.5 py-2 text-xs font-semibold capitalize transition ${
-                      backedAgent === role
-                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                        : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {role}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Scenario Picker */}
-          <div className="space-y-2 lg:col-span-5">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              3. Execution & Guardrail Scenario
-            </div>
-            <div className="grid gap-2">
-              {SCENARIO_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSelectedMode(opt.id)}
-                  className={`rounded-xl border px-3.5 py-2 text-left transition ${
-                    selectedMode === opt.id
-                      ? 'border-cyan-500/60 bg-cyan-500/10 text-white'
-                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">{opt.subtitle}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Primary Launch Button */}
-          <div className="flex flex-col justify-between gap-3 lg:col-span-2">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-[11px] text-slate-400">
-              <div className="font-semibold text-slate-200">End-to-End Pipeline</div>
-              <ul className="mt-1 space-y-0.5">
-                <li>1. Blocky402 x402 Signal</li>
-                <li>2. 4-Agent LLM Debate</li>
-                <li>3. SaucerSwap + Bloxchain</li>
-                <li>4. ENSv2 + HCS Proof</li>
               </ul>
             </div>
+          )}
+        </Card>
+      </Reveal>
 
-            <button
-              type="button"
-              onClick={() => void handleRunAutonomousRound()}
-              disabled={runningRound}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-950/60 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {runningRound ? (
-                <>
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                  Executing Round...
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4 fill-current" />
-                  Run Live Round
-                </>
-              )}
-            </button>
+      {/* ── Round composer ─────────────────────────────────────────────── */}
+      <Reveal>
+        <Card>
+          <div className="grid lg:grid-cols-[1.1fr_1fr_0.85fr]">
+            {/* Back an agent */}
+            <div className="p-6 sm:p-8">
+              <h3 className="text-[16px] font-semibold text-fg">Back an agent</h3>
+              <p className="mt-1 text-[14px] text-fg-3">Your conviction pick for this round</p>
+              <div role="radiogroup" aria-label="Back an agent" className="mt-5 grid grid-cols-2 gap-2.5">
+                {AGENT_ROLES.map((role) => {
+                  const active = backedAgent === role;
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setBackedAgent(role)}
+                      className={cx(
+                        'relative flex items-center gap-3 rounded-2xl p-3 text-left ring-1 ring-inset transition-[background-color,box-shadow] duration-300',
+                        active ? 'bg-white/[0.07] ring-white/30' : 'bg-white/[0.02] ring-white/[0.06] hover:bg-white/[0.05]',
+                      )}
+                    >
+                      <AgentAvatar kind={ROLE_IDENTITY[role].shape} size="sm" />
+                      <span className="min-w-0">
+                        <span className="block text-[14.5px] font-medium capitalize text-fg">{role}</span>
+                        <span className="block truncate text-[12.5px] text-fg-3">{ROLE_IDENTITY[role].title}</span>
+                      </span>
+                      {active && (
+                        <motion.span
+                          layoutId="backed-check"
+                          className="absolute right-2.5 top-2.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-fg text-canvas"
+                        >
+                          <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                        </motion.span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-7 border-t border-white/[0.06] pt-6">
+                <StatTile
+                  icon={<Trophy className="h-3.5 w-3.5" />}
+                  label="Backed agent alignment score"
+                  value={
+                    <>
+                      <AnimatedNumber value={backingStats.aligned} format={(n) => Math.round(n).toString()} />
+                      <span className="text-fg-3"> / {backingStats.rounds}</span>
+                    </>
+                  }
+                  unit="aligned rounds"
+                  footer={
+                    <>
+                      Currently backing{' '}
+                      <span className="font-mono text-fg-2">
+                        {backedAgent}.{fleetSnapshot?.parentDomain ?? 'darwindesk.eth'}
+                      </span>
+                    </>
+                  }
+                >
+                  <Meter value={alignRate * 100} tone="up" label="Alignment rate" />
+                </StatTile>
+              </div>
+            </div>
+
+            {/* Scenario */}
+            <div className="border-t border-white/[0.06] p-6 sm:p-8 lg:border-l lg:border-t-0">
+              <h3 className="text-[16px] font-semibold text-fg">Execution & guardrail scenario</h3>
+              <p className="mt-1 text-[14px] text-fg-3">The policy decides — this picks what to test</p>
+              <div role="radiogroup" aria-label="Execution scenario" className="mt-5 space-y-2.5">
+                {SCENARIO_OPTIONS.map((opt) => {
+                  const active = selectedMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setSelectedMode(opt.id)}
+                      className={cx(
+                        'flex w-full items-start gap-3.5 rounded-2xl p-4 text-left ring-1 ring-inset transition-[background-color,box-shadow] duration-300',
+                        active ? 'bg-white/[0.07] ring-white/30' : 'bg-white/[0.02] ring-white/[0.06] hover:bg-white/[0.05]',
+                      )}
+                    >
+                      <span
+                        aria-hidden
+                        className={cx(
+                          'mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset',
+                          active ? 'ring-white/60' : 'ring-white/20',
+                        )}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="scenario-dot"
+                            className={cx('h-2 w-2 rounded-full', TONE_BG[opt.tone])}
+                          />
+                        )}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-2 text-[15px] font-medium text-fg">
+                          {opt.label}
+                        </span>
+                        <span className="mt-1 block text-[13.5px] leading-relaxed text-fg-3">{opt.subtitle}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Run */}
+            <div className="flex flex-col border-t border-white/[0.06] bg-white/[0.015] p-6 sm:p-8 lg:border-l lg:border-t-0">
+              <h3 className="text-[16px] font-semibold text-fg">End-to-end pipeline</h3>
+              <ol className="mt-5 space-y-3.5">
+                {PIPELINE.map((label, i) => (
+                  <li key={label} className="flex items-center gap-3 text-[14.5px] text-fg-2">
+                    <span
+                      className={cx(
+                        'tnum inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12.5px] font-medium ring-1 ring-inset transition-colors',
+                        runningRound ? 'animate-pulse-soft bg-accent/15 text-accent ring-accent/40' : 'text-fg-3 ring-white/15',
+                      )}
+                      style={runningRound ? { animationDelay: `${i * 300}ms` } : undefined}
+                    >
+                      {i + 1}
+                    </span>
+                    {label}
+                  </li>
+                ))}
+              </ol>
+
+              <div className="mt-auto pt-8">
+                <Button
+                  variant="primary"
+                  size="lg"
+                  className="w-full"
+                  onClick={() => void handleRunAutonomousRound()}
+                  disabled={runningRound}
+                  busy={runningRound}
+                  icon={<Play className="h-4 w-4 fill-current" />}
+                >
+                  {runningRound ? 'Executing round…' : `Run live round · ${selectedAsset}`}
+                </Button>
+                <div className="mt-3 flex flex-wrap justify-center gap-1">
+                  <Button variant="ghost" size="sm" onClick={onOpenBloxchainTab} icon={<ShieldCheck className="h-3.5 w-3.5" />}>
+                    Inspect guardrails
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={onOpenEnsTab} icon={<Flame className="h-3.5 w-3.5" />}>
+                    Prune worst agent & spawn v2
+                  </Button>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
 
-        {roundError && (
-          <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-200">
-            <strong>Round Execution Error:</strong> {roundError}
-          </div>
-        )}
-      </section>
-
-      {/* 4-Card Live Adversarial Debate Arena */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-slate-300">
-            <Bot className="h-4 w-4 text-emerald-400" />
-            4-Agent Adversarial Debate Arena
-          </h2>
-          {lastRound && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span
-                className={`rounded-full border px-3 py-0.5 font-mono font-semibold ${verdictBadgeClass(
-                  lastRound.decision.verdict,
-                )}`}
-              >
-                {lastRound.decision.verdict} · {lastRound.decision.direction} (
-                {lastRound.decision.approvedAmountHbar} HBAR)
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] text-slate-300">
-                <Sparkles className="h-3 w-3 text-cyan-400" />
-                LLM: {lastRound.llmProvider}
-              </span>
+          {roundError && (
+            <div className="border-t border-white/[0.06] p-5">
+              <Notice tone="down" title="Round execution error">
+                {roundError}
+              </Notice>
             </div>
           )}
-        </div>
+        </Card>
+      </Reveal>
 
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {(['macro', 'momentum', 'contrarian', 'risk'] as AgentRoleKey[]).map((role) => {
+      {/* ── Consensus ──────────────────────────────────────────────────── */}
+      <section className="space-y-6">
+        <SectionTitle
+          eyebrow="Four strategies · one verdict"
+          title="Agent debate"
+          actions={
+            lastRound && (
+              <Pill tone="neutral">
+                <Sparkles className="h-3 w-3" /> LLM: {lastRound.llmProvider}
+              </Pill>
+            )
+          }
+        />
+
+        {lastRound ? (
+          <motion.div
+            key={lastRound.roundId}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <Card className="grid lg:grid-cols-[1fr_1.35fr]">
+              <div className="p-6 sm:p-9">
+                <div className="text-[14.5px] text-fg-2">Consensus verdict · round {lastRound.roundId}</div>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.92, filter: 'blur(8px)' }}
+                  animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                  transition={{ duration: 0.7, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
+                  className={cx(
+                    'mt-3 origin-left text-[3rem] font-semibold leading-none tracking-[-0.045em] sm:text-[3.75rem]',
+                    TONE_TEXT[verdictTone(lastRound.decision.verdict)],
+                  )}
+                >
+                  {VERDICT_LABEL[lastRound.decision.verdict] ?? lastRound.decision.verdict}
+                </motion.div>
+                <div className="mt-3 font-mono text-[13.5px] text-fg-3">{lastRound.decision.verdict}</div>
+
+                <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/[0.06] pt-6">
+                  <StatTile
+                    label="Direction"
+                    value={
+                      <span className={TONE_TEXT[stanceTone(lastRound.decision.direction)]}>
+                        {lastRound.decision.direction}
+                      </span>
+                    }
+                  />
+                  <StatTile
+                    label="Approved size"
+                    value={
+                      <AnimatedNumber
+                        value={toNumber(lastRound.decision.approvedAmountHbar)}
+                        format={(n) => n.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                      />
+                    }
+                    unit="HBAR"
+                  />
+                </div>
+                <p className="mt-6 text-[14.5px] leading-relaxed text-fg-2">{lastRound.decision.rationale}</p>
+              </div>
+
+              <div className="border-t border-white/[0.06] p-6 sm:p-9 lg:border-l lg:border-t-0">
+                <div className="text-[14.5px] font-medium text-fg">Vote split</div>
+                <SegmentedBar parts={voteParts} className="mt-3" unitLabel=" votes" />
+                <div className="mt-8 text-[14.5px] font-medium text-fg">Conviction by agent</div>
+                <p className="mb-4 mt-0.5 text-[13.5px] text-fg-3">Bar = confidence · colour = stance</p>
+                <MeterList rows={confidenceRows} />
+              </div>
+            </Card>
+          </motion.div>
+        ) : (
+          <Card className="flex flex-col items-center px-6 py-14 text-center">
+            <div className="flex gap-3" aria-hidden>
+              {AGENT_ROLES.map((role, i) => (
+                <motion.span
+                  key={role}
+                  animate={{ y: [0, -6, 0] }}
+                  transition={{ duration: 2.4, repeat: Infinity, delay: i * 0.2, ease: 'easeInOut' }}
+                >
+                  <AgentAvatar kind={ROLE_IDENTITY[role].shape} />
+                </motion.span>
+              ))}
+            </div>
+            <h3 className="mt-6 text-[17px] font-semibold text-fg">The desk is waiting for its first round</h3>
+            <p className="mt-2 max-w-md text-[14.5px] leading-relaxed text-fg-2">
+              Run a live round to pay 0.001 HBAR via Blocky402 x402 and see all four agents argue, vote and
+              reach a guarded verdict.
+            </p>
+          </Card>
+        )}
+
+        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
+          {AGENT_ROLES.map((role, cardIndex) => {
             const vote = lastRound?.votes.find((v) => v.agent === role);
-            const ensAgent = ensAgents.find(
-              (a) => a.label === role || a.label.startsWith(`${role}-`),
-            );
-            const hederaAcct = hederaState?.accounts.find((a) => a.roleKey === role);
+            const ensAgent = ensAgents.find((a) => a.label === role || a.label.startsWith(`${role}-`));
             const isBacked = backedAgent === role;
-            const meta = AGENT_LABELS[role];
+            const meta = ROLE_IDENTITY[role];
             const ensip25Verified = vote?.ensip25Verified ?? ensAgent?.ensip25?.verified ?? false;
             const erc8004Id = vote?.erc8004Id ?? ensAgent?.ensip25?.agentId;
 
             return (
-              <div
+              <motion.div
                 key={role}
-                className={`flex flex-col justify-between rounded-2xl border p-4 transition ${
-                  isBacked
-                    ? 'border-amber-500/50 bg-slate-900/95 shadow-lg shadow-amber-950/20'
-                    : 'border-slate-800 bg-slate-900/80'
-                }`}
+                initial={{ opacity: 0, y: 20 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, margin: '-40px' }}
+                transition={{ duration: 0.7, delay: cardIndex * 0.08, ease: [0.16, 1, 0.3, 1] }}
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-sm font-bold text-white">
-                          {vote?.ensName ?? ensAgent?.fullName ?? `${role}.darwindesk.eth`}
-                        </span>
-                        {isBacked && (
-                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                            BACKED
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {meta.title} · {meta.style}
-                      </div>
-                    </div>
-
+                <Card as="article" className={cx('flex h-full flex-col p-6', isBacked && 'ring-1 ring-white/25')}>
+                  <div className="flex items-start justify-between gap-3">
+                    <AgentAvatar kind={meta.shape} />
                     {vote ? (
-                      <span
-                        className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] font-bold ${stanceBadgeClass(
-                          vote.stance,
-                        )}`}
-                      >
+                      <Pill key={`${lastRound?.roundId}-${role}`} tone={stanceTone(vote.stance)} className="text-[13.5px]">
                         {vote.stance}
-                      </span>
+                      </Pill>
                     ) : (
-                      <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                        READY
-                      </span>
+                      <Pill tone="outline">Ready</Pill>
                     )}
                   </div>
-
-                  {/* Badges */}
-                  <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px]">
-                    {ensip25Verified && (
-                      <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
-                        <CheckCircle2 className="h-2.5 w-2.5" />
-                        ENSIP-25
-                      </span>
-                    )}
-                    {erc8004Id && (
-                      <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-slate-300">
-                        ERC-8004 #{erc8004Id}
-                      </span>
-                    )}
-                    {vote && (
-                      <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-cyan-300">
-                        {vote.provider}
-                      </span>
-                    )}
+                  <div className="mt-4 flex items-center gap-2">
+                    <h3 className="text-[16.5px] font-semibold text-fg">{meta.title}</h3>
+                    {isBacked && <Pill tone="accent">Backed</Pill>}
                   </div>
+                  <div className="mt-0.5 break-all font-mono text-[13px] text-fg-3">
+                    {vote?.ensName ?? ensAgent?.fullName ?? `${role}.darwindesk.eth`}
+                  </div>
+                  <div className="mt-0.5 text-[13.5px] text-fg-3">{meta.style}</div>
 
-                  {/* Vote Thesis & Confidence */}
                   {vote ? (
-                    <div className="mt-3 space-y-2.5">
-                      <div>
-                        <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
-                          <span>Confidence</span>
-                          <span className="font-mono font-semibold text-white">
-                            {vote.confidence}% · {vote.proposedAmountHbar} HBAR
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                          <div
-                            className="h-full rounded-full bg-emerald-400 transition-all"
-                            style={{ width: `${vote.confidence}%` }}
-                          />
-                        </div>
+                    <div key={lastRound?.roundId} className="mt-6 flex flex-1 flex-col">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-[2.5rem] font-semibold leading-none tracking-[-0.04em] text-fg">
+                          <AnimatedNumber value={vote.confidence} format={(n) => `${Math.round(n)}`} />
+                          <span className="text-[1.25rem] text-fg-2">%</span>
+                        </span>
+                        <span className="text-[13.5px] text-fg-3">confidence</span>
                       </div>
-                      <p className="text-xs leading-relaxed text-slate-200">{vote.thesis}</p>
-                      <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-slate-400">
-                        <span className="font-semibold text-slate-300">Catalyst:</span>{' '}
+                      <Meter value={vote.confidence} tone={stanceTone(vote.stance)} className="mt-3" label="Confidence" />
+                      <div className="tnum mt-2 text-[13.5px] text-fg-2">
+                        Proposes <span className="font-medium text-fg">{vote.proposedAmountHbar} HBAR</span>
+                      </div>
+                      <p className="mt-5 text-[14.5px] leading-relaxed text-fg-2">{vote.thesis}</p>
+                      <div className="mt-4 rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-fg-2 ring-1 ring-inset ring-white/[0.05]">
+                        <span className="font-medium text-fg">Catalyst · </span>
                         {vote.keyCatalyst}
                       </div>
                     </div>
                   ) : (
-                    <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                      Click <strong className="text-slate-300">Run Live Round</strong> above to pay
-                      0.001 HBAR via Blocky402 x402 and trigger {role}&apos;s live market analysis.
+                    <p className="mt-6 flex-1 text-[14.5px] leading-relaxed text-fg-3">
+                      Click <span className="text-fg">Run live round</span> above to pay 0.001 HBAR via Blocky402 x402
+                      and trigger {role}&apos;s live market analysis.
                     </p>
                   )}
-                </div>
 
-                {/* Hedera Wallet Footer */}
-                <div className="mt-4 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
-                  <div className="flex items-center justify-between font-mono">
-                    <span>Hedera {hederaAcct?.accountId ?? 'Unfunded'}</span>
-                    <span>
-                      {hederaAcct
-                        ? `${Number(hederaAcct.hbarBalance).toFixed(2)} HBAR`
-                        : '0 HBAR'}
-                    </span>
+                  <div className="mt-5 flex flex-wrap gap-1.5 border-t border-white/[0.05] pt-4">
+                    {ensip25Verified && (
+                      <Pill tone="up">
+                        <Check className="h-3 w-3" /> ENSIP-25
+                      </Pill>
+                    )}
+                    {erc8004Id && <Pill tone="outline">ERC-8004 #{erc8004Id}</Pill>}
+                    {vote && <Pill tone="neutral">{vote.provider}</Pill>}
                   </div>
-                  {hederaAcct && Number(hederaAcct.sauceBalance) > 0 && (
-                    <div className="mt-0.5 flex items-center justify-between font-mono text-emerald-400">
-                      <span>SAUCE Balance</span>
-                      <span>{Number(hederaAcct.sauceBalance).toFixed(4)} SAUCE</span>
-                    </div>
-                  )}
-                </div>
-              </div>
+                </Card>
+              </motion.div>
             );
           })}
         </div>
       </section>
 
-      {/* On-Chain Proof Receipt Strip */}
+      {/* ── On-chain receipts ──────────────────────────────────────────── */}
       {lastRound && (
-        <section className="rounded-2xl border border-emerald-500/30 bg-slate-900/90 p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              Round {lastRound.roundId} — Multi-Chain On-Chain Receipts
-            </h3>
-            <span className="font-mono text-xs text-slate-400">
-              {lastRound.decision.rationale}
-            </span>
-          </div>
+        <Reveal key={`receipts-${lastRound.roundId}`}>
+          <Card className="p-6 sm:p-9">
+            <SectionTitle
+              eyebrow="Five chains of evidence"
+              title={`Round ${lastRound.roundId} — on-chain receipts`}
+              description="Every step of the round leaves a verifiable transaction."
+            />
+            <ol className="mt-9 grid gap-8 md:grid-cols-2 xl:grid-cols-5 xl:gap-0">
+              <ReceiptStep index={0} step={1} state="ok" icon={<Coins className="h-3.5 w-3.5" />} title="Blocky402 x402">
+                <div className="font-mono">0.001 HBAR settled ({lastRound.x402Payment.flow})</div>
+                <ExtLink href={lastRound.x402Payment.explorerUrl} className="font-mono text-[13.5px]">
+                  {lastRound.x402Payment.transaction.slice(0, 18)}...
+                </ExtLink>
+              </ReceiptStep>
 
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-            {/* 1. Blocky402 x402 */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-violet-300">
-                <Coins className="h-3.5 w-3.5" />
-                1. Blocky402 x402
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-300">
-                0.001 HBAR settled ({lastRound.x402Payment.flow})
-              </div>
-              <a
-                href={lastRound.x402Payment.explorerUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400 hover:underline"
+              <ReceiptStep
+                index={1}
+                step={2}
+                state={lastRound.hederaSwap.executed && lastRound.hederaSwap.result ? 'ok' : lastRound.hederaSwap.error ? 'failed' : 'skipped'}
+                icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+                title="SaucerSwap V1"
               >
-                {lastRound.x402Payment.transaction.slice(0, 18)}...
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
+                {lastRound.hederaSwap.executed && lastRound.hederaSwap.result ? (
+                  <>
+                    <div className="font-mono">
+                      {formatSwapNumber(lastRound.hederaSwap.result.amountIn)} {lastRound.hederaSwap.result.tokenInSymbol} →{' '}
+                      {formatSwapNumber(lastRound.hederaSwap.result.expectedOut, 4)}{' '}
+                      {lastRound.hederaSwap.result.tokenOutSymbol}
+                    </div>
+                    <ExtLink href={lastRound.hederaSwap.result.explorerUrl} className="font-mono text-[13.5px]">
+                      {lastRound.hederaSwap.result.txHash.slice(0, 18)}...
+                    </ExtLink>
+                  </>
+                ) : lastRound.hederaSwap.error ? (
+                  <FailureDetail message={lastRound.hederaSwap.error} />
+                ) : (
+                  <div>{lastRound.hederaSwap.skippedReason ?? 'Skipped'}</div>
+                )}
+              </ReceiptStep>
 
-            {/* 2. SaucerSwap DeFi Swap */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                <ArrowRightLeft className="h-3.5 w-3.5" />
-                2. SaucerSwap V1
-              </div>
-              {lastRound.hederaSwap.executed && lastRound.hederaSwap.result ? (
-                <>
-                  <div className="mt-1 font-mono text-[11px] text-slate-300">
-                    {formatSwapNumber(lastRound.hederaSwap.result.amountIn)}{' '}
-                    {lastRound.hederaSwap.result.tokenInSymbol} -&gt;{' '}
-                    {formatSwapNumber(lastRound.hederaSwap.result.expectedOut, 4)}{' '}
-                    {lastRound.hederaSwap.result.tokenOutSymbol}
+              <ReceiptStep
+                index={2}
+                step={3}
+                state={lastRound.sepoliaBloxchain.error ? 'failed' : 'ok'}
+                icon={<ShieldAlert className="h-3.5 w-3.5" />}
+                title="Bloxchain Sepolia"
+              >
+                {lastRound.sepoliaBloxchain.error && !lastRound.sepoliaBloxchain.detail ? (
+                  <FailureDetail message={lastRound.sepoliaBloxchain.error} />
+                ) : (
+                  <div className="break-words">
+                    {lastRound.sepoliaBloxchain.detail ??
+                      lastRound.sepoliaBloxchain.error ??
+                      lastRound.sepoliaBloxchain.actionType}
                   </div>
-                  <a
-                    href={lastRound.hederaSwap.result.explorerUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400 hover:underline"
-                  >
-                    {lastRound.hederaSwap.result.txHash.slice(0, 18)}...
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </>
-              ) : (
-                <div className="mt-1 text-[11px] text-amber-300">
-                  {lastRound.hederaSwap.skippedReason ??
-                    lastRound.hederaSwap.error ??
-                    'Skipped'}
-                </div>
-              )}
-            </div>
+                )}
+                {lastRound.sepoliaBloxchain.explorerUrl && lastRound.sepoliaBloxchain.txHash && (
+                  <ExtLink href={lastRound.sepoliaBloxchain.explorerUrl} className="font-mono text-[13.5px]">
+                    {lastRound.sepoliaBloxchain.txHash.slice(0, 18)}...
+                  </ExtLink>
+                )}
+              </ReceiptStep>
 
-            {/* 3. Bloxchain Guardrail */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-cyan-300">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                3. Bloxchain Sepolia
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-300">
-                {lastRound.sepoliaBloxchain.detail ??
-                  lastRound.sepoliaBloxchain.error ??
-                  lastRound.sepoliaBloxchain.actionType}
-              </div>
-              {lastRound.sepoliaBloxchain.explorerUrl && lastRound.sepoliaBloxchain.txHash && (
-                <a
-                  href={lastRound.sepoliaBloxchain.explorerUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-cyan-400 hover:underline"
-                >
-                  {lastRound.sepoliaBloxchain.txHash.slice(0, 18)}...
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-
-            {/* 4. ENSv2 Signal */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                <Layers className="h-3.5 w-3.5" />
-                4. ENSv2 Signal
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-300">
-                {lastRound.sepoliaEnsSignal.updated
-                  ? `${lastRound.sepoliaEnsSignal.agentEnsName} -> ${lastRound.sepoliaEnsSignal.signalText}`
-                  : lastRound.sepoliaEnsSignal.error ?? 'Skipped'}
-              </div>
-              {lastRound.sepoliaEnsSignal.explorerUrl && lastRound.sepoliaEnsSignal.txHash && (
-                <a
-                  href={lastRound.sepoliaEnsSignal.explorerUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400 hover:underline"
-                >
-                  {lastRound.sepoliaEnsSignal.txHash.slice(0, 18)}...
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-
-            {/* 5. HCS Audit Topic */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-violet-300">
-                <Zap className="h-3.5 w-3.5" />
-                5. Hedera HCS Log
-              </div>
-              {lastRound.hcsAudit.published && lastRound.hcsAudit.result ? (
-                <>
-                  <div className="mt-1 font-mono text-[11px] text-slate-300">
-                    Topic {lastRound.hcsAudit.result.topicId} · Seq #
-                    {lastRound.hcsAudit.result.sequenceNumber} (
-                    {lastRound.hcsAudit.result.payloadBytes}B)
+              <ReceiptStep
+                index={3}
+                step={4}
+                state={lastRound.sepoliaEnsSignal.updated ? 'ok' : lastRound.sepoliaEnsSignal.error ? 'failed' : 'skipped'}
+                icon={<Layers className="h-3.5 w-3.5" />}
+                title="ENSv2 Signal"
+              >
+                {!lastRound.sepoliaEnsSignal.updated && lastRound.sepoliaEnsSignal.error ? (
+                  <FailureDetail message={lastRound.sepoliaEnsSignal.error} />
+                ) : (
+                  <div className="break-words">
+                    {lastRound.sepoliaEnsSignal.updated
+                      ? `${lastRound.sepoliaEnsSignal.agentEnsName} → ${lastRound.sepoliaEnsSignal.signalText}`
+                      : 'Skipped'}
                   </div>
-                  <a
-                    href={lastRound.hcsAudit.result.txExplorerUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-violet-400 hover:underline"
-                  >
-                    HashScan HCS Proof
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </>
-              ) : (
-                <div className="mt-1 text-[11px] text-rose-300">
-                  {lastRound.hcsAudit.error ?? 'Not published'}
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
+                )}
+                {lastRound.sepoliaEnsSignal.explorerUrl && lastRound.sepoliaEnsSignal.txHash && (
+                  <ExtLink href={lastRound.sepoliaEnsSignal.explorerUrl} className="font-mono text-[13.5px]">
+                    {lastRound.sepoliaEnsSignal.txHash.slice(0, 18)}...
+                  </ExtLink>
+                )}
+              </ReceiptStep>
+
+              <ReceiptStep
+                index={4}
+                step={5}
+                last
+                state={lastRound.hcsAudit.published && lastRound.hcsAudit.result ? 'ok' : 'failed'}
+                icon={<Zap className="h-3.5 w-3.5" />}
+                title="Hedera HCS Log"
+              >
+                {lastRound.hcsAudit.published && lastRound.hcsAudit.result ? (
+                  <>
+                    <div className="tnum font-mono">
+                      Topic {lastRound.hcsAudit.result.topicId} · Seq #{lastRound.hcsAudit.result.sequenceNumber} (
+                      {lastRound.hcsAudit.result.payloadBytes}B)
+                    </div>
+                    <ExtLink href={lastRound.hcsAudit.result.txExplorerUrl} className="text-[13.5px]">
+                      HashScan HCS proof
+                    </ExtLink>
+                  </>
+                ) : (
+                  <FailureDetail message={lastRound.hcsAudit.error ?? 'Not published'} />
+                )}
+              </ReceiptStep>
+            </ol>
+          </Card>
+        </Reveal>
       )}
 
-      {/* Live HCS Mirror Node Audit Stream */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-white">
-              Immutable Hedera Consensus Service (HCS) Audit Trail
-            </h3>
-            <p className="text-xs text-slate-400">
-              Live Mirror Node feed of consensus decision bundles anchored by DarwinDesk agents.
-            </p>
-          </div>
-          {hederaState?.hcsTopicUrl && (
-            <a
-              href={hederaState.hcsTopicUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-mono text-xs text-violet-300 hover:underline"
-            >
-              Topic {hederaState.hcsTopicId} on HashScan
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-        </div>
+      {/* ── Wallets + audit trail ──────────────────────────────────────── */}
+      <div className="grid gap-5 lg:grid-cols-[1fr_1.6fr]">
+        <Reveal>
+          <Card className="h-full p-6 sm:p-7">
+            <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">Agent wallets on Hedera</h3>
+            <p className="mb-6 mt-1 text-[14px] text-fg-3">HBAR balance per agent · scaled to the largest</p>
+            {hederaState ? (
+              <MeterList rows={walletRows} />
+            ) : (
+              <div className="space-y-5">
+                {AGENT_ROLES.map((r) => (
+                  <Skeleton key={r} className="h-7 w-full" />
+                ))}
+              </div>
+            )}
+          </Card>
+        </Reveal>
 
-        {hederaState && hederaState.recentHcsDecisions.length > 0 ? (
-          <div className="space-y-2">
-            {hederaState.recentHcsDecisions.map((msg) => {
-              const p = msg.parsedJson;
-              return (
-                <div
-                  key={`${msg.topicId}-${msg.sequenceNumber}`}
-                  className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-violet-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-violet-300">
-                      Seq #{msg.sequenceNumber}
-                    </span>
-                    {p ? (
-                      <span className="font-mono text-slate-200">
-                        Round {String(p.r ?? '')} · {String(p.a ?? '')} @ ${String(p.p ?? '')} ·{' '}
-                        <strong className="text-emerald-300">{String(p.d ?? '')}</strong>
-                      </span>
-                    ) : (
-                      <span className="truncate font-mono text-slate-300">{msg.decodedText}</span>
-                    )}
-                  </div>
-                  <div className="font-mono text-[11px] text-slate-500">
-                    ts {msg.consensusTimestamp}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
-            No HCS messages recorded on Mirror Node yet. Run{' '}
-            <code className="font-mono text-slate-300">pnpm hedera:verify</code> or click{' '}
-            <strong className="text-slate-300">Run Live Round</strong> to anchor the first audit
-            bundle.
-          </div>
-        )}
-      </section>
+        <Reveal delay={0.08}>
+          <Card className="h-full p-6 sm:p-7">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">
+                  Hedera Consensus Service audit trail
+                </h3>
+                <p className="mt-1 text-[14px] text-fg-3">
+                  Live Mirror Node feed of consensus decision bundles anchored by DarwinDesk agents.
+                </p>
+              </div>
+              {hederaState?.hcsTopicUrl && (
+                <ExtLink href={hederaState.hcsTopicUrl}>Topic {hederaState.hcsTopicId} on HashScan</ExtLink>
+              )}
+            </div>
+
+            {hederaState && hederaState.recentHcsDecisions.length > 0 ? (
+              <div className="-mx-2 mt-5 overflow-x-auto">
+                <table className="w-full min-w-[34rem] text-[14px]">
+                  <caption className="sr-only">Recent HCS consensus decisions</caption>
+                  <thead>
+                    <tr className="text-left text-[13px] text-fg-3">
+                      <th className="px-2 pb-2.5 font-medium">Seq</th>
+                      <th className="px-2 pb-2.5 font-medium">Round</th>
+                      <th className="px-2 pb-2.5 font-medium">Asset</th>
+                      <th className="px-2 pb-2.5 text-right font-medium">Price</th>
+                      <th className="px-2 pb-2.5 font-medium">Decision</th>
+                      <th className="px-2 pb-2.5 text-right font-medium">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {hederaState.recentHcsDecisions.map((msg, i) => {
+                      const p = msg.parsedJson;
+                      const decision = p ? String(p.d ?? '') : '';
+                      return (
+                        <motion.tr
+                          key={`${msg.topicId}-${msg.sequenceNumber}`}
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          transition={{ duration: 0.4, delay: i * 0.04 }}
+                          className="transition-colors hover:bg-white/[0.02]"
+                        >
+                          <td className="tnum px-2 py-3 font-mono text-fg-2">#{msg.sequenceNumber}</td>
+                          {p ? (
+                            <>
+                              <td className="max-w-[9rem] truncate px-2 py-3 font-mono text-fg-2" title={String(p.r ?? '')}>
+                                {String(p.r ?? '')}
+                              </td>
+                              <td className="px-2 py-3 font-medium text-fg">{String(p.a ?? '')}</td>
+                              <td className="tnum px-2 py-3 text-right text-fg">${String(p.p ?? '')}</td>
+                              <td className="px-2 py-3">
+                                <Pill tone={decisionTone(decision)}>{decision}</Pill>
+                              </td>
+                            </>
+                          ) : (
+                            <td colSpan={4} className="max-w-0 truncate px-2 py-3 font-mono text-fg-2">
+                              {msg.decodedText}
+                            </td>
+                          )}
+                          <td className="tnum px-2 py-3 text-right text-fg-3" title={`ts ${msg.consensusTimestamp}`}>
+                            {formatConsensusTime(msg.consensusTimestamp)}
+                          </td>
+                        </motion.tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="mt-6 rounded-2xl border border-dashed border-white/10 p-6 text-center text-[14.5px] text-fg-3">
+                No HCS messages recorded on Mirror Node yet. Run <Code>pnpm hedera:verify</Code> or click{' '}
+                <span className="text-fg">Run live round</span> to anchor the first audit bundle.
+              </div>
+            )}
+          </Card>
+        </Reveal>
+      </div>
     </div>
   );
 }

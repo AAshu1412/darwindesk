@@ -15,11 +15,18 @@
     "ens:evolve": "tsx scripts/ens/04-evolve-agent.ts",
     "blox:deploy": "tsx scripts/bloxchain/01-deploy-account.ts",
     "blox:configure": "tsx scripts/bloxchain/02-configure-policy.ts",
-    "blox:verify": "tsx scripts/bloxchain/03-verify-guardrails.ts"
+    "blox:verify": "tsx scripts/bloxchain/03-verify-guardrails.ts",
+    "hedera:bootstrap": "tsx scripts/hedera/01-bootstrap.ts",
+    "hedera:verify": "tsx scripts/hedera/02-verify.ts",
+    "deploy:vercel": "bash scripts/deploy-vercel.sh"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
     "@bloxchain/sdk": "2.0.2",
+    "@hiero-ledger/sdk": "2.90.1",
+    "@x402/core": "2.33.0",
+    "@x402/fetch": "2.33.0",
+    "@x402/hedera": "2.33.0",
     "dotenv": "^16.4.7",
     "lucide-react": "^0.475.0",
     "next": "^15.2.4",

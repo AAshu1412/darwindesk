@@ -22,7 +22,14 @@ function normalizeParentDomain(raw: string | undefined): string {
 }
 
 function normalizeBaseUrl(raw: string | undefined): string {
-  const candidate = (raw || '').trim() || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000');
+  const trimmed = (raw || '').trim();
+  const vercelHost =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || process.env.VERCEL_URL?.trim();
+  if (vercelHost && (!trimmed || (process.env.VERCEL === '1' && trimmed.includes('localhost')))) {
+    const withScheme = vercelHost.startsWith('http') ? vercelHost : `https://${vercelHost}`;
+    return withScheme.replace(/\/+$/, '');
+  }
+  const candidate = trimmed || 'http://localhost:3000';
   return candidate.replace(/\/+$/, '');
 }
 

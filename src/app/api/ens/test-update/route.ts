@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { executeAllowedSignalUpdate } from '@/lib/ens/fleet';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function POST(req: Request) {
   try {

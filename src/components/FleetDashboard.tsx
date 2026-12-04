@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   ExternalLink,
   Layers,
@@ -14,6 +15,7 @@ import { SEPOLIA_ENSV2_ADDRESSES, sepoliaAddressUrl, sepoliaEnsExplorerUrl } fro
 import { AgentCard } from './AgentCard';
 import { ActionConsole } from './ActionConsole';
 import { BloxchainDashboard } from './BloxchainDashboard';
+import { TradingDesk } from './TradingDesk';
 
 export function FleetDashboard({
   initialSnapshot,
@@ -22,7 +24,7 @@ export function FleetDashboard({
   initialSnapshot: FleetSnapshot | null;
   initialError?: string | null;
 }) {
-  const [activeTab, setActiveTab] = useState<'ens' | 'bloxchain'>('ens');
+  const [activeTab, setActiveTab] = useState<'trading' | 'ens' | 'bloxchain'>('trading');
   const [snapshot, setSnapshot] = useState<FleetSnapshot | null>(initialSnapshot);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [refreshing, setRefreshing] = useState(false);
@@ -52,6 +54,18 @@ export function FleetDashboard({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setActiveTab('trading')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              activeTab === 'trading'
+                ? 'bg-violet-600 text-white shadow-lg shadow-violet-950/50'
+                : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            Live Trading Desk
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('ens')}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
               activeTab === 'ens'
@@ -75,12 +89,27 @@ export function FleetDashboard({
             Bloxchain Guardrails
           </button>
         </div>
-        <span className="px-3 font-mono text-[11px] text-slate-500">
-          DarwinDesk · Ethereum Sepolia Live
-        </span>
+        <div className="flex flex-col items-start gap-1 sm:items-end">
+          <div
+            title="All 4 ENSv2 agents sign transactions server-side using their own scoped Sepolia & Hedera testnet wallets so judges can test live on-chain execution immediately."
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] font-semibold text-emerald-300"
+          >
+            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            Autonomous Agent Mode · 1-Click Live Testnet Execution (No Wallet Needed)
+          </div>
+          <span className="px-1 text-[11px] text-slate-400">
+            All 4 ENSv2 agents sign transactions server-side via scoped Sepolia &amp; Hedera testnet wallets.
+          </span>
+        </div>
       </nav>
 
-      {activeTab === 'bloxchain' ? (
+      {activeTab === 'trading' ? (
+        <TradingDesk
+          fleetSnapshot={snapshot}
+          onOpenEnsTab={() => setActiveTab('ens')}
+          onOpenBloxchainTab={() => setActiveTab('bloxchain')}
+        />
+      ) : activeTab === 'bloxchain' ? (
         <BloxchainDashboard />
       ) : (
         <>

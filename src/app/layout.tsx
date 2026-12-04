@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'DarwinDesk — ENSv2 Agent Fleet Explorer',
+  title: 'DarwinDesk — Evolutionary Multi-Agent DeFi Trading Desk',
   description:
-    'Evolutionary, governed multi-agent DeFi trading desk powered by ENSv2, PermissionedResolver EAC, and ENSIP-25/26/28/31 on Ethereum Sepolia.',
+    'Evolutionary, governed multi-agent DeFi trading desk uniting ENSv2 identity on Sepolia, Bloxchain BasicAccount guardrails, and Hedera Testnet (SaucerSwap, Blocky402 x402, HCS).',
 };
 
 export default function RootLayout({

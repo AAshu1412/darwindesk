@@ -36,7 +36,11 @@ import {
   type OfficialSepoliaBloxchainConfig,
   resolveDeskBloxchainActors,
 } from './config';
-import { buildErc20TransferParams, checkDeskExecutionReadiness } from './policy';
+import {
+  buildErc20TransferParams,
+  checkDeskExecutionReadiness,
+  META_TX_EXECUTION_OUTER_GAS,
+} from './policy';
 
 export interface BloxchainRoleMemberView {
   address: Address;
@@ -168,6 +172,41 @@ export interface CancelHoldResult {
   accountAddress: Address;
   txId: string;
   cancelledByEnsName: string;
+}
+
+export function normalizeRoleInfo(
+  raw: unknown,
+  fallbackName: string,
+  fallbackProtected: boolean,
+): { roleName: string; maxWallets: bigint; walletCount: bigint; isProtected: boolean } {
+  if (Array.isArray(raw)) {
+    return {
+      roleName: typeof raw[0] === 'string' && raw[0] ? raw[0] : fallbackName,
+      maxWallets: typeof raw[2] === 'bigint' ? raw[2] : BigInt(raw[2] ?? 0),
+      walletCount: typeof raw[3] === 'bigint' ? raw[3] : BigInt(raw[3] ?? 0),
+      isProtected: typeof raw[4] === 'boolean' ? raw[4] : fallbackProtected,
+    };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as {
+      roleName?: unknown;
+      maxWallets?: unknown;
+      walletCount?: unknown;
+      isProtected?: unknown;
+    };
+    return {
+      roleName: typeof obj.roleName === 'string' && obj.roleName ? obj.roleName : fallbackName,
+      maxWallets: typeof obj.maxWallets === 'bigint' ? obj.maxWallets : BigInt((obj.maxWallets as number | string | undefined) ?? 0),
+      walletCount: typeof obj.walletCount === 'bigint' ? obj.walletCount : BigInt((obj.walletCount as number | string | undefined) ?? 0),
+      isProtected: typeof obj.isProtected === 'boolean' ? obj.isProtected : fallbackProtected,
+    };
+  }
+  return {
+    roleName: fallbackName,
+    maxWallets: 0n,
+    walletCount: 0n,
+    isProtected: fallbackProtected,
+  };
 }
 
 function mapAddressToEnsName(address: Address, actors: DeskBloxchainActors): string {
@@ -330,27 +369,29 @@ export async function getTreasuryState(
     ]);
 
     const permissions: BloxchainPermissionView[] = (
-      rawPerms as Array<{
+      (rawPerms ?? []) as Array<{
         functionSelector: Hex;
         grantedActionsBitmap: number | bigint;
-        handlerForSelectors: readonly Hex[];
+        handlerForSelectors?: readonly Hex[];
       }>
     ).map((perm) => {
-      const bitmap = fromContractValue(perm.grantedActionsBitmap);
+      const bitmap = fromContractValue(perm.grantedActionsBitmap ?? 0);
       return {
         functionSelector: perm.functionSelector,
         actions: getActionsFromBitmap(bitmap).map((a) => txActionName(a)),
-        handlerForSelectors: [...perm.handlerForSelectors],
+        handlerForSelectors: [...(perm.handlerForSelectors ?? [])],
       };
     });
 
+    const normalizedRole = normalizeRoleInfo(roleInfo, entry.name, entry.isProtected);
+
     roles.push({
-      roleName: roleInfo.roleName || entry.name,
+      roleName: normalizedRole.roleName,
       roleHash: entry.hash,
-      isProtected: roleInfo.isProtected,
+      isProtected: normalizedRole.isProtected,
       exists: true,
-      maxWallets: roleInfo.maxWallets.toString(),
-      members: wallets.map((addr) => ({
+      maxWallets: normalizedRole.maxWallets.toString(),
+      members: (wallets ?? []).map((addr) => ({
         address: addr,
         ensName: mapAddressToEnsName(addr, actors),
       })),
@@ -359,34 +400,40 @@ export async function getTreasuryState(
   }
 
   const formatRecord = (rec: {
-    txId: bigint;
-    status: number;
-    releaseTime: bigint;
-    params: {
-      requester: Address;
-      target: Address;
-      executionSelector: Hex;
-      executionParams: Hex;
+    txId?: bigint;
+    status?: number;
+    releaseTime?: bigint;
+    params?: {
+      requester?: Address;
+      target?: Address;
+      executionSelector?: Hex;
+      executionParams?: Hex;
     };
-  }): BloxchainTxRecordView => ({
-    txId: rec.txId.toString(),
-    statusCode: Number(rec.status),
-    statusName: txStatusName(rec.status),
-    releaseTime: rec.releaseTime.toString(),
-    releaseAtIso:
-      rec.releaseTime > 0n
-        ? new Date(Number(rec.releaseTime) * 1000).toISOString()
-        : 'Immediate / N/A',
-    requester: rec.params.requester,
-    requesterEnsName: mapAddressToEnsName(rec.params.requester, actors),
-    target: rec.params.target,
-    executionSelector: rec.params.executionSelector,
-    decodedTransfer: decodeMockUsdcTransferIntent(
-      rec.params.executionSelector,
-      rec.params.executionParams,
-      decimals,
-    ),
-  });
+  }): BloxchainTxRecordView => {
+    const txId = rec?.txId ?? 0n;
+    const status = Number(rec?.status ?? 0);
+    const releaseTime = rec?.releaseTime ?? 0n;
+    const requester = rec?.params?.requester ?? ('0x0000000000000000000000000000000000000000' as Address);
+    const target = rec?.params?.target ?? ('0x0000000000000000000000000000000000000000' as Address);
+    const executionSelector = rec?.params?.executionSelector ?? ('0x00000000' as Hex);
+    const executionParams = rec?.params?.executionParams ?? ('0x' as Hex);
+
+    return {
+      txId: txId.toString(),
+      statusCode: status,
+      statusName: txStatusName(status),
+      releaseTime: releaseTime.toString(),
+      releaseAtIso:
+        releaseTime > 0n
+          ? new Date(Number(releaseTime) * 1000).toISOString()
+          : 'Immediate / N/A',
+      requester,
+      requesterEnsName: mapAddressToEnsName(requester, actors),
+      target,
+      executionSelector,
+      decodedTransfer: decodeMockUsdcTransferIntent(executionSelector, executionParams, decimals),
+    };
+  };
 
   const pendingRecordsRaw = await Promise.all(
     pendingIds.map((id) => guardController.getTransaction(id, actors.owner.address)),
@@ -410,7 +457,7 @@ export async function getTreasuryState(
     owner,
     recovery,
     broadcasters,
-    timeLockPeriodSec: timeLockPeriodSec.toString(),
+    timeLockPeriodSec: (timeLockPeriodSec ?? 0n).toString(),
     sepoliaEthBalance: formatEther(rawEthBalance),
     mockUsdcAddress: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
     mockDaiAddress: SEPOLIA_ENSV2_ADDRESSES.MockDAI,
@@ -505,7 +552,7 @@ export async function executeAllowedTrade(input?: {
       requester: actors.risk.address,
       target: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
       value: 0n,
-      gasLimit: 250_000n,
+      gasLimit: 500_000n,
       operationType: ERC20_TRANSFER_OPERATION,
       executionSelector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
       executionParams,
@@ -516,6 +563,7 @@ export async function executeAllowedTrade(input?: {
   const signed = await metaTxSigner.signMetaTransaction(unsigned, actors.risk.address, riskPrivateKey);
   const txRes = await broadcasterGuard.requestAndApproveExecution(signed, {
     from: actors.momentum.address,
+    gas: META_TX_EXECUTION_OUTER_GAS,
   });
   const receipt = await broadcasterGuard.waitForTransactionAndAssertInner(txRes, {
     abi: ALL_ERROR_ABI,

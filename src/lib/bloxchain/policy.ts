@@ -7,6 +7,7 @@ import {
   encodeRegisterFunction,
   encodeRemoveFunctionFromRole,
   EngineBlox,
+  explainError,
   flowReadiness,
   type FlowReadiness,
   GUARD_CONTROLLER_FUNCTION_SELECTORS,
@@ -46,18 +47,55 @@ import {
   RISK_APPROVER_ROLE_NAME,
 } from './config';
 
+/**
+ * Explicit outer transaction gas ceilings for Bloxchain meta-tx batches.
+ * EngineBlox catches inner call failures (e.g. OOG -> TxStatus.FAILED) without
+ * reverting the outer tx, which can cause eth_estimateGas to stop below the
+ * gas needed for the inner self-call (63/64 EIP-150 forwarding).
+ */
+export const GUARD_CONFIG_BATCH_OUTER_GAS = 4_000_000n;
+/**
+ * 12 RBAC actions in a single batch measured ~20.68M gas on Sepolia (> 16.77M EIP-7825 cap).
+ * Chunking at 3 actions per batch keeps each batch ~6-8M gas with a 12M outer ceiling.
+ */
+export const MAX_RBAC_ACTIONS_PER_BATCH = 3;
+export const ROLE_CONFIG_BATCH_OUTER_GAS = 12_000_000n;
+export const META_TX_EXECUTION_OUTER_GAS = 3_000_000n;
+
+export function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
+  if (chunkSize <= 0) {
+    throw new Error(`chunkSize must be positive, got ${chunkSize}`);
+  }
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
 export interface WhitelistSyncResult {
   changed: boolean;
   registeredFunction: boolean;
   addedTarget: boolean;
   txHash?: Hex;
+  gasUsed?: string;
+  outerGas?: string;
   whitelistedTargets: Address[];
+}
+
+export interface RoleBatchExecutionDetail {
+  batchIndex: number;
+  actionsCount: number;
+  txHash: Hex;
+  gasUsed: string;
+  outerGas: string;
 }
 
 export interface RoleSyncResult {
   changed: boolean;
   actionsCount: number;
   txHash?: Hex;
+  batches?: RoleBatchExecutionDetail[];
   supportedRoles: Hex[];
 }
 
@@ -285,7 +323,7 @@ export async function ensureMockUsdcWhitelisted(params: {
       requester: ownerAddress,
       target: accountAddress,
       value: 0n,
-      gasLimit: 1_200_000n,
+      gasLimit: 0n, // EngineBlox: 0 forwards all remaining 63/64 gas to executeGuardConfigBatch
       operationType: GUARD_CONTROLLER_OPERATION_TYPES.CONTROLLER_CONFIG_BATCH,
       executionSelector: GUARD_CONTROLLER_FUNCTION_SELECTORS.GUARD_CONFIG_BATCH_EXECUTE_SELECTOR,
       executionParams,
@@ -296,8 +334,12 @@ export async function ensureMockUsdcWhitelisted(params: {
   const signed = await metaTxSigner.signMetaTransaction(unsigned, ownerAddress, ownerPrivateKey);
   const txRes = await broadcasterGuard.guardConfigBatchRequestAndApprove(signed, {
     from: broadcasterAddress,
+    gas: GUARD_CONFIG_BATCH_OUTER_GAS,
+    simulationMode: 'strict',
   });
-  await broadcasterGuard.waitForTransactionAndAssertInner(txRes, { abi: ALL_ERROR_ABI });
+  const receipt = await broadcasterGuard.waitForTransactionAndAssertInner(txRes, {
+    abi: ALL_ERROR_ABI,
+  });
 
   const updatedTargets = await ownerGuard.getFunctionWhitelistTargets(
     EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
@@ -309,8 +351,25 @@ export async function ensureMockUsdcWhitelisted(params: {
     registeredFunction,
     addedTarget,
     txHash: txRes.hash,
+    gasUsed: receipt.gasUsed.toString(),
+    outerGas: GUARD_CONFIG_BATCH_OUTER_GAS.toString(),
     whitelistedTargets: updatedTargets,
   };
+}
+
+async function waitForExpectedSignerNonce(
+  rbac: RuntimeRBAC,
+  signerAddress: Address,
+  minNonce: bigint,
+): Promise<bigint> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const current = await rbac.getSignerNonce(signerAddress, signerAddress);
+    if (current >= minNonce) {
+      return current;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return rbac.getSignerNonce(signerAddress, signerAddress);
 }
 
 export async function ensureAgentRolesConfigured(params: {
@@ -439,46 +498,77 @@ export async function ensureAgentRolesConfigured(params: {
     };
   }
 
-  const executionParams = roleConfigBatchExecutionParams(
-    publicClient,
-    cfg.runtimeRbacDefinitions,
-    actions,
-  );
+  const chunks = chunkArray(actions, MAX_RBAC_ACTIONS_PER_BATCH);
+  const batches: RoleBatchExecutionDetail[] = [];
+  let expectedMinNonce = await ownerRbac.getSignerNonce(ownerAddress, ownerAddress);
 
-  const deadline = await metaTxDeadlineFor(publicClient, 600n);
-  const metaTxParams = await ownerRbac.createMetaTxParams(
-    accountAddress,
-    RUNTIME_RBAC_FUNCTION_SELECTORS.ROLE_CONFIG_BATCH_META_SELECTOR,
-    TxAction.SIGN_META_REQUEST_AND_APPROVE,
-    deadline,
-    0n,
-    ownerAddress,
-  );
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    const executionParams = roleConfigBatchExecutionParams(
+      publicClient,
+      cfg.runtimeRbacDefinitions,
+      chunk,
+    );
 
-  const unsigned = await metaTxSigner.createUnsignedMetaTransactionForNew(
-    {
-      requester: ownerAddress,
-      target: accountAddress,
-      value: 0n,
-      gasLimit: 2_500_000n,
-      operationType: RUNTIME_RBAC_OPERATION_TYPES.ROLE_CONFIG_BATCH,
-      executionSelector: RUNTIME_RBAC_FUNCTION_SELECTORS.ROLE_CONFIG_BATCH_EXECUTE_SELECTOR,
-      executionParams,
-    },
-    metaTxParams,
-  );
+    await waitForExpectedSignerNonce(ownerRbac, ownerAddress, expectedMinNonce);
+    const deadline = await metaTxDeadlineFor(publicClient, 600n);
+    const metaTxParams = await ownerRbac.createMetaTxParams(
+      accountAddress,
+      RUNTIME_RBAC_FUNCTION_SELECTORS.ROLE_CONFIG_BATCH_META_SELECTOR,
+      TxAction.SIGN_META_REQUEST_AND_APPROVE,
+      deadline,
+      0n,
+      ownerAddress,
+    );
 
-  const signed = await metaTxSigner.signMetaTransaction(unsigned, ownerAddress, ownerPrivateKey);
-  const txRes = await broadcasterRbac.roleConfigBatchRequestAndApprove(signed, {
-    from: broadcasterAddress,
-  });
-  await broadcasterRbac.waitForTransactionAndAssertInner(txRes, { abi: ALL_ERROR_ABI });
+    const unsigned = await metaTxSigner.createUnsignedMetaTransactionForNew(
+      {
+        requester: ownerAddress,
+        target: accountAddress,
+        value: 0n,
+        gasLimit: 0n, // EngineBlox: 0 forwards all remaining 63/64 gas to executeRoleConfigBatch
+        operationType: RUNTIME_RBAC_OPERATION_TYPES.ROLE_CONFIG_BATCH,
+        executionSelector: RUNTIME_RBAC_FUNCTION_SELECTORS.ROLE_CONFIG_BATCH_EXECUTE_SELECTOR,
+        executionParams,
+      },
+      metaTxParams,
+    );
+
+    const signed = await metaTxSigner.signMetaTransaction(unsigned, ownerAddress, ownerPrivateKey);
+
+    try {
+      const txRes = await broadcasterRbac.roleConfigBatchRequestAndApprove(signed, {
+        from: broadcasterAddress,
+        gas: ROLE_CONFIG_BATCH_OUTER_GAS,
+        simulationMode: 'strict',
+      });
+      const receipt = await broadcasterRbac.waitForTransactionAndAssertInner(txRes, {
+        abi: ALL_ERROR_ABI,
+      });
+
+      batches.push({
+        batchIndex: i + 1,
+        actionsCount: chunk.length,
+        txHash: txRes.hash,
+        gasUsed: receipt.gasUsed.toString(),
+        outerGas: ROLE_CONFIG_BATCH_OUTER_GAS.toString(),
+      });
+      expectedMinNonce = metaTxParams.nonce + 1n;
+    } catch (err) {
+      const explained = explainError(err, { abi: ALL_ERROR_ABI });
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `RBAC batch ${i + 1}/${chunks.length} (${chunk.length} actions, outerGas=${ROLE_CONFIG_BATCH_OUTER_GAS.toString()}, nonce=${metaTxParams.nonce.toString()}) failed: ${explained.errorName || 'Error'} — ${explained.message || msg}`,
+      );
+    }
+  }
 
   const updatedRoles = await ownerRbac.getSupportedRoles(ownerAddress);
   return {
     changed: true,
     actionsCount: actions.length,
-    txHash: txRes.hash,
+    txHash: batches.at(-1)?.txHash,
+    batches,
     supportedRoles: updatedRoles,
   };
 }

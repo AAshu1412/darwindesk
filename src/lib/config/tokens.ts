@@ -6,6 +6,8 @@ import { type Address, formatUnits, isAddress } from 'viem';
 import { SEPOLIA_ENSV2_ADDRESSES } from '../ens/addresses';
 import { SAUCERSWAP_TESTNET } from '../hedera/config';
 
+export const FIXED_INSTANT_TRADE_CAP_HBAR = 0.15;
+
 export const HEDERA_ASSET_SYMBOLS = ['HBAR', 'SAUCE', 'USDC', 'ETH', 'BTC'] as const;
 export type HederaAssetSymbol = (typeof HEDERA_ASSET_SYMBOLS)[number];
 export type TradableHederaSymbol = 'HBAR' | 'SAUCE' | 'USDC';

@@ -14,7 +14,7 @@ import {
   type TradableHederaSymbol,
   type WhitelistedVaultSymbol,
 } from '../config/tokens';
-import { assertDeskActive } from '../desk/policy';
+import { getFixedDeskPolicy } from '../desk/policy';
 import { executeAgentRecordsUpdate, loadLiveFleetSnapshot } from '../ens/fleet';
 import {
   createHederaSdkClient,
@@ -172,8 +172,8 @@ export async function runAutonomousDeskRound(input?: {
   vaultAmount?: string;
   rogueTarget?: RogueTarget;
 }): Promise<AutonomousRoundResult> {
-  // 0. Owner kill switch: throws DeskPausedError before any on-chain call.
-  const policy = await assertDeskActive();
+  // Fixed read-only instant trade cap (0.15 HBAR); kill switch removed.
+  const policy = getFixedDeskPolicy();
 
   const mode: RoundScenarioMode = input?.mode ?? 'normal';
   const vaultToken: WhitelistedVaultSymbol = input?.vaultToken ?? 'MockUSDC';

@@ -29,6 +29,9 @@ fi
 
 strip_quotes() {
   local val="$1"
+  # Trim leading/trailing horizontal whitespace
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
   if [[ "$val" =~ ^\"(.*)\"$ ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
   elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
@@ -38,17 +41,27 @@ strip_quotes() {
   fi
 }
 
+is_ignored_env_key() {
+  local key="$1"
+  [[ "$key" == "VERCEL" || "$key" == VERCEL_* || "$key" == "NODE_ENV" ]]
+}
+
 push_env_var() {
   local key="$1"
   local value="$2"
-  for target in production preview; do
-    "${VERCEL_CMD[@]}" env rm "$key" "$target" --yes >/dev/null 2>&1 || true
-    printf '%s' "$value" | "${VERCEL_CMD[@]}" env add "$key" "$target" >/dev/null
-  done
+  local var_type="secret"
+  if [[ "$key" == NEXT_PUBLIC_* ]]; then
+    var_type="config"
+  fi
+  printf '%s' "$value" | "${VERCEL_CMD[@]}" env add "$key" --environment production --type "$var_type" --force --yes >/dev/null
 }
 
 APP_BASE_URL_VALUE=""
-echo "==> Syncing environment variables from .env.local to Vercel (production & preview)..."
+SYNCED_SUMMARY=()
+SKIPPED_EMPTY=()
+SKIPPED_SYSTEM=()
+
+echo "==> Syncing non-empty variables from .env.local to Vercel production..."
 while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
   line="${raw_line%$'\r'}"
   # Skip whitespace-only and comment lines
@@ -59,8 +72,14 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
   [[ "$line" != *"="* ]] && continue
 
   key="${line%%=*}"
-  key="$(printf '%s' "$key" | xargs)"
+  key="${key#"${key%%[![:space:]]*}"}"
+  key="${key%"${key##*[![:space:]]}"}"
   [[ -z "$key" ]] && continue
+
+  if is_ignored_env_key "$key"; then
+    SKIPPED_SYSTEM+=("$key")
+    continue
+  fi
 
   val_raw="${line#*=}"
   val="$(strip_quotes "$val_raw")"
@@ -69,18 +88,33 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
     APP_BASE_URL_VALUE="$val"
   fi
 
-  # Skip empty optional placeholders cleanly without printing values
   if [[ -z "$val" ]]; then
-    echo "    [skip empty] $key"
+    SKIPPED_EMPTY+=("$key")
     continue
   fi
 
-  echo "    [sync] $key -> production, preview"
+  var_type="secret"
+  [[ "$key" == NEXT_PUBLIC_* ]] && var_type="config"
+
   push_env_var "$key" "$val"
+  SYNCED_SUMMARY+=("${key} (${var_type})")
 done < "$ENV_FILE"
 
-echo "==> Deploying to Vercel Production..."
-DEPLOY_OUTPUT="$("${VERCEL_CMD[@]}" deploy --prod --yes)"
+echo ""
+echo "==> Environment Sync Summary (${#SYNCED_SUMMARY[@]} synced to production):"
+for entry in "${SYNCED_SUMMARY[@]}"; do
+  echo "    - $entry"
+done
+if [[ ${#SKIPPED_SYSTEM[@]} -gt 0 ]]; then
+  echo "    Skipped system/local-only keys: ${SKIPPED_SYSTEM[*]}"
+fi
+if [[ ${#SKIPPED_EMPTY[@]} -gt 0 ]]; then
+  echo "    Skipped empty keys: ${SKIPPED_EMPTY[*]}"
+fi
+
+echo ""
+echo "==> Running vercel --prod --yes..."
+DEPLOY_OUTPUT="$("${VERCEL_CMD[@]}" --prod --yes)"
 printf '%s\n' "$DEPLOY_OUTPUT"
 
 PROD_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | grep -Eo 'https://[^[:space:]]+' | grep -v '/inspect/' | tail -n 1 || true)"
@@ -108,8 +142,8 @@ if [[ -z "$APP_BASE_URL_VALUE" || "$APP_BASE_URL_VALUE" == "http://localhost:300
     printf '\nAPP_BASE_URL=%s\n' "$PROD_URL" >> "$ENV_FILE"
   fi
 
-  echo "==> Re-deploying to Vercel Production so APP_BASE_URL=$PROD_URL takes effect..."
-  REDEPLOY_OUTPUT="$("${VERCEL_CMD[@]}" deploy --prod --yes)"
+  echo "==> Re-running vercel --prod --yes so APP_BASE_URL=$PROD_URL takes effect..."
+  REDEPLOY_OUTPUT="$("${VERCEL_CMD[@]}" --prod --yes)"
   printf '%s\n' "$REDEPLOY_OUTPUT"
 
   echo ""
@@ -122,6 +156,6 @@ else
   echo ""
   echo "======================================================================"
   echo " Production deploy complete: $PROD_URL"
-  echo " (APP_BASE_URL already set to $APP_BASE_URL_VALUE)"
+  echo " (APP_BASE_URL synced: $APP_BASE_URL_VALUE)"
   echo "======================================================================"
 fi

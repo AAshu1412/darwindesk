@@ -370,6 +370,12 @@ export function BloxchainDashboard() {
               outcome="Expected: executes via EIP-712 meta-tx"
               description={
                 <>
+                  <span className="mb-2 inline-block">
+                    <Pill tone="neutral" className="font-mono text-[11px]">
+                      SIGNER: risk · BROADCASTER: momentum → USER_WALLET
+                    </Pill>
+                  </span>
+                  <br />
                   <Code>{state.actors.risk.ensName}</Code> signs raw EIP-712 approval;{' '}
                   <Code>{state.actors.momentum.ensName}</Code> broadcasts{' '}
                   <Code>requestAndApproveExecution</Code> on a whitelisted vault token, paying USER_WALLET.
@@ -421,6 +427,12 @@ export function BloxchainDashboard() {
               outcome="Expected: reverted on-chain"
               description={
                 <>
+                  <span className="mb-2 inline-block">
+                    <Pill tone="neutral" className="font-mono text-[11px]">
+                      USER · USER_WALLET &amp; ZERO-ROLE CALLERS
+                    </Pill>
+                  </span>
+                  <br />
                   Broadcast real Sepolia transactions proving <Code>GuardController</Code> blocks
                   non-whitelisted contracts (<Code>TargetNotWhitelisted</Code>) and rogue callers (
                   <Code>NoPermission</Code>).

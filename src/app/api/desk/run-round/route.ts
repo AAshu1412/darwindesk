@@ -3,7 +3,6 @@ import { type RogueTarget, runAutonomousDeskRound } from '@/lib/agents/debate';
 import type { RoundScenarioMode } from '@/lib/agents/llm';
 import { DEFAULT_OWNER_POLICY, ROGUE_CALLERS } from '@/lib/config/fleet';
 import { isHederaAssetSymbol, isWhitelistedVaultSymbol } from '@/lib/config/tokens';
-import { DeskPausedError } from '@/lib/desk/policy';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -69,9 +68,6 @@ export async function POST(req: NextRequest) {
     const result = await runAutonomousDeskRound({ asset, mode, vaultToken, vaultAmount, rogueTarget });
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof DeskPausedError) {
-      return NextResponse.json({ error: err.message, paused: true }, { status: 423 });
-    }
     const message = err instanceof Error ? err.message : 'Autonomous multi-agent round failed';
     return NextResponse.json({ error: message }, { status: 500 });
   }

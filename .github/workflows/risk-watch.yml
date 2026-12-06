@@ -1,0 +1,22 @@
+name: Autonomous Risk Agent Watcher
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+jobs:
+  risk-watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run /api/risk/watch
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "Missing APP_URL or CRON_SECRET repository secret." >&2
+            exit 1
+          fi
+          TARGET_URL="${APP_URL%/}/api/risk/watch"
+          curl -fsS -H "Authorization: Bearer ${CRON_SECRET}" "${TARGET_URL}"

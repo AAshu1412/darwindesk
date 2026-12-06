@@ -1,7 +1,8 @@
 /**
- * Single source of truth for the DarwinDesk agent roster, non-agent actors and owner policy.
+ * Single source of truth for the DarwinDesk agent roster, non-agent actors and fixed policy constants.
  * Scripts, libs, API routes and UI should import from here instead of hard-coding agent names.
  */
+import { FIXED_INSTANT_TRADE_CAP_HBAR } from './tokens';
 
 export type BloxchainAgentRole = 'NONE' | 'BROADCASTER' | 'RISK_APPROVER';
 export type FleetAgentId = 'regime' | 'momentum' | 'contrarian' | 'risk';
@@ -80,9 +81,9 @@ export const FLEET_ACTORS = {
 } as const;
 
 export interface DeskPolicy {
-  /** Emergency kill switch: every round returns 423 Locked while true. */
+  /** Legacy flag retained as fixed false (kill switch removed). */
   paused: boolean;
-  /** Owner cap for instant SaucerSwap trades (HBAR notional); larger consensus escalates. */
+  /** Fixed instant trade cap (0.15 HBAR); larger consensus escalates to a vault hold. */
   maxInstantTradeHbar: number;
   minCap: number;
   maxCap: number;
@@ -94,7 +95,7 @@ export interface DeskPolicy {
 
 export const DEFAULT_OWNER_POLICY: DeskPolicy = {
   paused: false,
-  maxInstantTradeHbar: 0.15,
+  maxInstantTradeHbar: FIXED_INSTANT_TRADE_CAP_HBAR,
   minCap: 0.05,
   maxCap: 0.25,
   vaultAutoHoldThreshold: 0.3,

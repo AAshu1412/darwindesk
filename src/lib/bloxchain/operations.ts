@@ -195,6 +195,15 @@ export interface CancelHoldResult {
   cancelledByEnsName: string;
 }
 
+export interface ApproveHoldResult {
+  status: 'APPROVED';
+  txHash: Hex;
+  explorerUrl: string;
+  accountAddress: Address;
+  txId: string;
+  approvedByEnsName: string;
+}
+
 export function normalizeRoleInfo(
   raw: unknown,
   fallbackName: string,
@@ -822,5 +831,43 @@ export async function cancelHoldRequest(input: {
     accountAddress,
     txId: parsedTxId.toString(),
     cancelledByEnsName: actors.risk.ensName,
+  };
+}
+
+export async function approveHoldRequest(input: {
+  txId: string | bigint;
+  accountAddress?: Address;
+}): Promise<ApproveHoldResult> {
+  const publicClient = createSepoliaPublicClient();
+  const actors = resolveDeskBloxchainActors();
+  const accountAddress = input.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+
+  const parsedTxId = typeof input.txId === 'bigint' ? input.txId : BigInt(input.txId);
+  const riskPrivateKey = getAgentPrivateKey('risk');
+  const riskWallet = createSepoliaWalletClient(riskPrivateKey);
+  const { guardController: riskGuard } = createBloxchainWrappers({
+    publicClient,
+    accountAddress,
+    walletClient: riskWallet,
+    readAs: actors.owner.address,
+  });
+
+  const txRes = await riskGuard.approveTimeLockExecution(parsedTxId, { from: actors.risk.address });
+  await riskGuard.waitForTransactionAndAssertInner(txRes, { abi: ALL_ERROR_ABI });
+
+  const record = await riskGuard.getTransaction(parsedTxId, actors.owner.address);
+  if (Number(record.status) !== TxStatus.COMPLETED) {
+    throw new Error(
+      `Expected TxStatus.COMPLETED after approveTimeLockExecution, got ${txStatusName(record.status)}`,
+    );
+  }
+
+  return {
+    status: 'APPROVED',
+    txHash: txRes.hash,
+    explorerUrl: sepoliaTxUrl(txRes.hash),
+    accountAddress,
+    txId: parsedTxId.toString(),
+    approvedByEnsName: actors.risk.ensName,
   };
 }

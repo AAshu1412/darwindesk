@@ -26,9 +26,10 @@ import type { TradeDecisionCode } from '@/lib/agents/execution-plan';
 import type { RoundScenarioMode } from '@/lib/agents/llm';
 import { formatPnl } from '@/lib/agents/scoring';
 import type { BloxchainTreasuryState } from '@/lib/bloxchain/operations';
-import { DEFAULT_OWNER_POLICY, type DeskPolicy, type FleetAgentId, ROGUE_CALLERS } from '@/lib/config/fleet';
+import { DEFAULT_OWNER_POLICY, type FleetAgentId, ROGUE_CALLERS } from '@/lib/config/fleet';
 import {
   ANALYSIS_ONLY_NOTICE,
+  FIXED_INSTANT_TRADE_CAP_HBAR,
   getSepoliaVaultTokens,
   HEDERA_ASSET_SYMBOLS,
   HEDERA_ASSETS,
@@ -40,7 +41,6 @@ import type { DeskHederaAccountView } from '@/lib/hedera/accounts';
 import type { SaucePoolQuote } from '@/lib/hedera/defi';
 import type { MirrorHcsMessage } from '@/lib/hedera/hcs';
 import type { LiveMarketIntelligence } from '@/lib/hedera/market-data';
-import { DeskOwnerControls } from './DeskOwnerControls';
 import { PendingHoldsPanel } from './PendingHoldsPanel';
 import {
   Button,
@@ -298,7 +298,8 @@ export function TradingDesk({
   const [vaultToken, setVaultToken] = useState<WhitelistedVaultSymbol>('MockUSDC');
   const [vaultAmount, setVaultAmount] = useState(getSepoliaVaultTokens().MockUSDC.defaultOversizedAmount);
   const [rogueTarget, setRogueTarget] = useState<RogueChoice>('mockdai');
-  const [policy, setPolicy] = useState<DeskPolicy>(DEFAULT_OWNER_POLICY);
+  const instantCapHbar = FIXED_INSTANT_TRADE_CAP_HBAR;
+  const vaultAutoHoldThreshold = DEFAULT_OWNER_POLICY.vaultAutoHoldThreshold;
   const [treasury, setTreasury] = useState<BloxchainTreasuryState | null>(null);
 
   const [runningRound, setRunningRound] = useState(false);
@@ -411,9 +412,6 @@ export function TradingDesk({
         ),
       });
       const data = await res.json();
-      if (res.status === 423) {
-        setPolicy((p) => ({ ...p, paused: true }));
-      }
       if (!res.ok) {
         throw new Error(data.error || 'Autonomous round failed');
       }
@@ -488,7 +486,7 @@ export function TradingDesk({
   const vaultBalance = treasury?.vaultBalances.find((b) => b.symbol === vaultToken)?.balance;
   const vaultAmountNum = Number(vaultAmount);
   const vaultAmountInvalid =
-    !Number.isFinite(vaultAmountNum) || vaultAmountNum < policy.vaultAutoHoldThreshold;
+    !Number.isFinite(vaultAmountNum) || vaultAmountNum < vaultAutoHoldThreshold;
   const runLabel =
     selectedMode === 'oversized-hold'
       ? `Queue hold · ${vaultAmount} ${vaultToken}`
@@ -589,8 +587,6 @@ export function TradingDesk({
           </Pill>
         </div>
       </div>
-
-      <DeskOwnerControls onPolicy={setPolicy} />
 
       {stateError && <Notice tone="down" title="Hedera state error">{stateError}</Notice>}
 
@@ -794,7 +790,7 @@ export function TradingDesk({
                         BUY spends <span className="font-mono">{HEDERA_ASSETS[selectedAsset].quoteSymbol}</span>, SELL spends{' '}
                         <span className="font-mono">{selectedAsset}</span>. No inventory → the round halts with{' '}
                         <span className="font-mono">HOLD_NO_INVENTORY</span>. Above the{' '}
-                        <span className="font-mono">{policy.maxInstantTradeHbar.toFixed(2)} HBAR</span> cap it escalates.
+                        <span className="font-mono">{instantCapHbar.toFixed(2)} HBAR</span> cap it escalates.
                       </>
                     )}
                   </div>
@@ -823,7 +819,7 @@ export function TradingDesk({
                     </Pill>
                   </div>
                   <label htmlFor="vault-amount" className="mt-5 block text-[13.5px] text-fg-2">
-                    Amount (≥ {policy.vaultAutoHoldThreshold} auto-holds for 24h)
+                    Amount (≥ {vaultAutoHoldThreshold} auto-holds for 24h)
                   </label>
                   <TextInput
                     id="vault-amount"
@@ -835,7 +831,7 @@ export function TradingDesk({
                   />
                   {vaultAmountInvalid && (
                     <div className="mt-1.5 text-[13px] text-down-text">
-                      Enter at least {policy.vaultAutoHoldThreshold}; smaller transfers use the Tab 3 allowed meta-tx.
+                      Enter at least {vaultAutoHoldThreshold}; smaller transfers use the Tab 3 allowed meta-tx.
                     </div>
                   )}
                 </>
@@ -873,10 +869,13 @@ export function TradingDesk({
 
             {/* Scenario */}
             <div className="border-t border-white/[0.06] p-6 sm:p-8 lg:border-l lg:border-t-0">
-              <h3 className="text-[16px] font-semibold text-fg">Execution & guardrail scenario</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[16px] font-semibold text-fg">Execution &amp; guardrail scenario</h3>
+                <Pill tone="neutral" className="font-mono text-[11.5px]">USER · USER_WALLET</Pill>
+              </div>
               <p className="mt-1 text-[14px] text-fg-3">The policy decides — this picks what to test</p>
               <div role="radiogroup" aria-label="Execution scenario" className="mt-5 space-y-2.5">
-                {SCENARIO_OPTIONS.map((opt) => {
+                {SCENARIO_OPTIONS.map((opt, idx) => {
                   const active = selectedMode === opt.id;
                   return (
                     <button
@@ -904,9 +903,12 @@ export function TradingDesk({
                           />
                         )}
                       </span>
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-2 text-[15px] font-medium text-fg">
-                          {opt.label}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center justify-between gap-2 text-[15px] font-medium text-fg">
+                          <span>Scenario {idx + 1} · {opt.label}</span>
+                          <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[11px] font-medium text-fg-2 ring-1 ring-inset ring-white/10">
+                            USER · USER_WALLET
+                          </span>
                         </span>
                         <span className="mt-1 block text-[13.5px] leading-relaxed text-fg-3">{opt.subtitle}</span>
                       </span>
@@ -942,11 +944,11 @@ export function TradingDesk({
                   size="lg"
                   className="w-full"
                   onClick={() => void handleRunAutonomousRound()}
-                  disabled={runningRound || policy.paused || (selectedMode === 'oversized-hold' && vaultAmountInvalid)}
+                  disabled={runningRound || (selectedMode === 'oversized-hold' && vaultAmountInvalid)}
                   busy={runningRound}
                   icon={<Play className="h-4 w-4 fill-current" />}
                 >
-                  {policy.paused ? 'Desk paused' : runningRound ? 'Executing round…' : runLabel}
+                  {runningRound ? 'Executing round…' : runLabel}
                 </Button>
                 <div className="mt-3 flex flex-wrap justify-center gap-1">
                   <Button variant="ghost" size="sm" onClick={onOpenBloxchainTab} icon={<ShieldCheck className="h-3.5 w-3.5" />}>

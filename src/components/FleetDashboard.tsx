@@ -11,6 +11,7 @@ import {
 } from '@/lib/bloxchain/risk-toast-state';
 import type { RiskWatchRunResult } from '@/lib/bloxchain/risk-watch';
 import type { FleetSnapshot } from '@/lib/ens/fleet';
+import { readJsonResponse } from '@/lib/http';
 import { BloxchainDashboard } from './BloxchainDashboard';
 import { FleetView } from './FleetView';
 import {
@@ -82,9 +83,8 @@ export function FleetDashboard({
     setError(null);
     try {
       const res = await fetch('/api/ens/fleet', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load fleet');
-      setSnapshot(data as FleetSnapshot);
+      const data = await readJsonResponse<FleetSnapshot>(res, 'Failed to load fleet');
+      setSnapshot(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to refresh Sepolia state');
     } finally {
@@ -97,9 +97,8 @@ export function FleetDashboard({
     setTreasuryError(null);
     try {
       const res = await fetch('/api/bloxchain/state', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load Bloxchain state');
-      setTreasury(data as BloxchainTreasuryState);
+      const data = await readJsonResponse<BloxchainTreasuryState>(res, 'Failed to load Bloxchain state');
+      setTreasury(data);
     } catch (err) {
       setTreasuryError(err instanceof Error ? err.message : 'Failed to load Sepolia Bloxchain state');
     } finally {
@@ -112,9 +111,8 @@ export function FleetDashboard({
     setProfileError(null);
     try {
       const res = await fetch('/api/user/profile', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Profile lookup failed');
-      setUserProfile(data as UserProfile);
+      const data = await readJsonResponse<UserProfile>(res, 'Profile lookup failed');
+      setUserProfile(data);
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : 'Profile lookup failed');
     } finally {
@@ -198,9 +196,7 @@ export function FleetDashboard({
         method: 'POST',
         cache: 'no-store',
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Autonomous risk check failed');
-      const result = data as RiskWatchRunResult;
+      const result = await readJsonResponse<RiskWatchRunResult>(res, 'Autonomous risk check failed');
       setLastCheckedAt(result.checkedAt);
       setTickerSource(result.tickerSource);
 

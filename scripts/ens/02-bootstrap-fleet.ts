@@ -380,9 +380,15 @@ async function main() {
       console.log(`  -> Spawning new agent subname: ${fullName}...`);
       const spawned = await spawnAgentSubname({ label });
       mintedAgentIds[label] = spawned.erc8004AgentId.toString();
-      console.log(`     Resolver   : ${spawned.resolverAddress} (${sepoliaTxUrl(spawned.deployResolverTxHash)})`);
-      console.log(`     EAC Grants : ${sepoliaTxUrl(spawned.grantRolesTxHash)}`);
-      console.log(`     Registered : ${sepoliaTxUrl(spawned.registerSubnameTxHash)}`);
+      console.log(
+        `     Resolver   : ${spawned.resolverAddress}${spawned.deployResolverTxHash ? ` (${sepoliaTxUrl(spawned.deployResolverTxHash)})` : ''}`,
+      );
+      if (spawned.grantRolesTxHash) {
+        console.log(`     EAC Grants : ${sepoliaTxUrl(spawned.grantRolesTxHash)}`);
+      }
+      if (spawned.registerSubnameTxHash) {
+        console.log(`     Registered : ${sepoliaTxUrl(spawned.registerSubnameTxHash)}`);
+      }
       console.log(`     ERC-8004 ID: #${spawned.erc8004AgentId.toString()}`);
     } else {
       console.log(`  -> ${fullName} already registered (owner=${state.latestOwner}). Checking endpoint URLs & EAC...`);

@@ -34,16 +34,28 @@ async function main() {
   console.log(`Spawning: ${spawnLabel}.${cfg.parentDomain}\n`);
 
   const pruned = await pruneAgentSubname(pruneLabel);
-  if (pruned.revokedResolverRolesTxHash) {
-    console.log(`  Revoked EAC Roles : ${sepoliaTxUrl(pruned.revokedResolverRolesTxHash)}`);
+  if (pruned.alreadyUnregistered) {
+    console.log(`  Already unregistered: ${pruned.fullName}`);
+  } else {
+    if (pruned.revokedResolverRolesTxHash) {
+      console.log(`  Revoked EAC Roles : ${sepoliaTxUrl(pruned.revokedResolverRolesTxHash)}`);
+    }
+    if (pruned.unregisterTxHash) {
+      console.log(`  Unregistered Token: ${sepoliaTxUrl(pruned.unregisterTxHash)}`);
+    }
   }
-  console.log(`  Unregistered Token: ${sepoliaTxUrl(pruned.unregisterTxHash)}`);
 
   const spawned = await spawnAgentSubname({ label: spawnLabel });
-  console.log(`\nSpawned ${spawned.fullName}:`);
-  console.log(`  New Resolver Proxy : ${spawned.resolverAddress} (${sepoliaTxUrl(spawned.deployResolverTxHash)})`);
-  console.log(`  Scoped EAC Grants  : ${sepoliaTxUrl(spawned.grantRolesTxHash)}`);
-  console.log(`  Subname Registered : ${sepoliaTxUrl(spawned.registerSubnameTxHash)}`);
+  console.log(`\n${spawned.alreadyRegistered ? 'Already registered' : 'Spawned'} ${spawned.fullName}:`);
+  console.log(
+    `  New Resolver Proxy : ${spawned.resolverAddress}${spawned.deployResolverTxHash ? ` (${sepoliaTxUrl(spawned.deployResolverTxHash)})` : ''}`,
+  );
+  if (spawned.grantRolesTxHash) {
+    console.log(`  Scoped EAC Grants  : ${sepoliaTxUrl(spawned.grantRolesTxHash)}`);
+  }
+  if (spawned.registerSubnameTxHash) {
+    console.log(`  Subname Registered : ${sepoliaTxUrl(spawned.registerSubnameTxHash)}`);
+  }
   console.log(`  ERC-8004 Token ID  : #${spawned.erc8004AgentId.toString()}`);
 
   const [resolvedAddr, resolvedSig] = await Promise.all([

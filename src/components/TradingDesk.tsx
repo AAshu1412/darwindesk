@@ -47,6 +47,7 @@ import { hashscanTopicUrl, hashscanTxUrl } from '@/lib/hedera/config';
 import type { SaucePoolQuote } from '@/lib/hedera/defi';
 import type { MirrorHcsMessage } from '@/lib/hedera/hcs';
 import { parseHcsReplayMessage } from '@/lib/hedera/hcs-replay';
+import { readJsonResponse } from '@/lib/http';
 import type { LiveMarketIntelligence } from '@/lib/hedera/market-data';
 import { PendingHoldsPanel } from './PendingHoldsPanel';
 import {
@@ -351,24 +352,35 @@ export function TradingDesk({
     }
   }, [initialHederaState]);
 
-  /** Auto-evolution as two follow-up calls so each fits the 60s function limit. */
+  /** Auto-evolution as two follow-up calls so each stays resilient and idempotent. */
   async function runEvolution(pruneLabel: string) {
+    type EvolveStepResponse = {
+      spawnLabel: string;
+      pruned: {
+        revokedUrl?: string | null;
+        unregisterUrl?: string | null;
+      } | null;
+      spawned: {
+        fullName: string;
+        deployResolverUrl?: string | null;
+        grantRolesUrl?: string | null;
+        registerSubnameUrl?: string | null;
+      } | null;
+    };
     const post = async (step: 'prune' | 'spawn', spawnLabel?: string) => {
       const res = await fetch('/api/ens/evolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pruneLabel, step, spawnLabel }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `Evolution ${step} failed`);
-      return data;
+      return readJsonResponse<EvolveStepResponse>(res, `Evolution ${step} failed`);
     };
     setEvolution({ stage: 'pruning', links: [] });
     try {
       const pruned = await post('prune');
       const links = [
         ...(pruned.pruned?.revokedUrl ? [{ label: `Revoke ${pruneLabel} EAC roles`, url: pruned.pruned.revokedUrl }] : []),
-        { label: `Unregister ${pruneLabel}`, url: pruned.pruned.unregisterUrl },
+        ...(pruned.pruned?.unregisterUrl ? [{ label: `Unregister ${pruneLabel}`, url: pruned.pruned.unregisterUrl }] : []),
       ];
       setEvolution({ stage: 'spawning', links, spawnLabel: pruned.spawnLabel });
       const spawned = await post('spawn', pruned.spawnLabel);
@@ -377,9 +389,15 @@ export function TradingDesk({
         spawnLabel: spawned.spawnLabel,
         links: [
           ...links,
-          { label: `Deploy ${spawned.spawnLabel} resolver`, url: spawned.spawned.deployResolverUrl },
-          { label: 'Grant scoped EAC roles', url: spawned.spawned.grantRolesUrl },
-          { label: `Register ${spawned.spawned.fullName}`, url: spawned.spawned.registerSubnameUrl },
+          ...(spawned.spawned?.deployResolverUrl
+            ? [{ label: `Deploy ${spawned.spawnLabel} resolver`, url: spawned.spawned.deployResolverUrl }]
+            : []),
+          ...(spawned.spawned?.grantRolesUrl
+            ? [{ label: 'Grant scoped EAC roles', url: spawned.spawned.grantRolesUrl }]
+            : []),
+          ...(spawned.spawned?.registerSubnameUrl
+            ? [{ label: `Register ${spawned.spawned.fullName}`, url: spawned.spawned.registerSubnameUrl }]
+            : []),
         ],
       });
     } catch (err) {
@@ -392,10 +410,9 @@ export function TradingDesk({
     setStateError(null);
     try {
       const res = await fetch('/api/hedera/state', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load Hedera testnet state');
+      const data = await readJsonResponse<HederaStateResponse>(res, 'Failed to load Hedera testnet state');
       setHederaState((prev) => {
-        const incoming = data as HederaStateResponse;
+        const incoming = data;
         if (!prev?.recentHcsDecisions.length) return incoming;
         const incomingSeqs = new Set(incoming.recentHcsDecisions.map((m) => m.sequenceNumber));
         const pendingLocal = prev.recentHcsDecisions.filter(
@@ -474,11 +491,7 @@ export function TradingDesk({
                   },
         ),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Autonomous round failed');
-      }
-      const round = data as AutonomousRoundResult;
+      const round = await readJsonResponse<AutonomousRoundResult>(res, 'Autonomous round failed');
       setLastRound(round);
       setEvolution({ stage: 'idle', links: [] });
       if (round.mode === 'oversized-hold') void onRefreshTreasury();
@@ -556,12 +569,12 @@ export function TradingDesk({
           amountHbar: lastRound.requestedAmountHbar ?? lastRound.consensus.notionalHbar,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await readJsonResponse<{
         executed?: boolean;
         result?: AutonomousRoundResult['hederaSwap']['result'];
         error?: string;
-      };
-      if (!res.ok || !data.executed || !data.result) {
+      }>(res, 'SaucerSwap execution failed');
+      if (!data.executed || !data.result) {
         throw new Error(data.error || 'SaucerSwap execution failed');
       }
       setLastRound((prev) =>

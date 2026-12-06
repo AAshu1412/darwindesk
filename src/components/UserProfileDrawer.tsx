@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { RefreshCw, UserRound, X } from 'lucide-react';
 import { formatRelative, formatTimestamp } from '@/lib/format';
+import { readJsonResponse } from '@/lib/http';
 import { Button, ExtLink, HashChip, Pill, Skeleton, type Tone } from './ui/kit';
 
 export interface UserProfile {
@@ -71,9 +72,8 @@ export function UserProfileButton({
     setInternalError(null);
     try {
       const res = await fetch('/api/user/profile', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Profile lookup failed');
-      setInternalProfile(data as UserProfile);
+      const data = await readJsonResponse<UserProfile>(res, 'Profile lookup failed');
+      setInternalProfile(data);
     } catch (err) {
       setInternalError(err instanceof Error ? err.message : 'Profile lookup failed');
     } finally {

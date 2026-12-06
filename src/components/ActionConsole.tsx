@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Activity, Ban, CircleAlert, Dna, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AgentFleetItem } from '@/lib/ens/fleet';
+import { readJsonResponse } from '@/lib/http';
 import { ActionCard } from './ui/ActionCard';
 import {
   Button,
@@ -82,8 +83,12 @@ export function ActionConsole({
           signalText: signalDraft.trim() || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Update failed');
+      const data = await readJsonResponse<{
+        fullName: string;
+        signalText: string;
+        txHash: string;
+        etherscanUrl: string;
+      }>(res, 'Update failed');
 
       pushLog({
         kind: 'success',
@@ -117,8 +122,14 @@ export function ActionConsole({
           value: 'ROGUE_TAMPER_ATTEMPT',
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Tamper test failed');
+      const data = await readJsonResponse<{
+        blocked: boolean;
+        attackerLabel: string;
+        targetFullName: string;
+        attemptedKey: string;
+        resolverUrl: string;
+        revert: { summary: string };
+      }>(res, 'Tamper test failed');
 
       if (data.blocked) {
         pushLog({
@@ -148,25 +159,57 @@ export function ActionConsole({
   async function handleEvolve() {
     setBusyAction('evolve');
     try {
-      const res = await fetch('/api/ens/evolve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pruneLabel }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Evolution failed');
+      const postStep = async (step: 'prune' | 'spawn', spawnLabel?: string) => {
+        const res = await fetch('/api/ens/evolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pruneLabel, step, spawnLabel }),
+        });
+        return readJsonResponse<{
+          spawnLabel: string;
+          pruned: {
+            fullName: string;
+            alreadyUnregistered?: boolean;
+            revokedUrl?: string | null;
+            unregisterUrl?: string | null;
+          } | null;
+          spawned: {
+            fullName: string;
+            erc8004AgentId: string;
+            alreadyRegistered?: boolean;
+            deployResolverUrl?: string | null;
+            grantRolesUrl?: string | null;
+            registerSubnameUrl?: string | null;
+            resolvedAddress: string | null;
+          } | null;
+        }>(res, `Evolution ${step} failed`);
+      };
+
+      const pruneData = await postStep('prune');
+      const spawnData = await postStep('spawn', pruneData.spawnLabel);
 
       const links: Array<{ label: string; url: string }> = [
-        { label: 'Unregister Tx', url: data.pruned.unregisterUrl },
-        { label: 'Deploy Resolver Tx', url: data.spawned.deployResolverUrl },
-        { label: 'Grant EAC Tx', url: data.spawned.grantRolesUrl },
-        { label: 'Spawn Subname Tx', url: data.spawned.registerSubnameUrl },
+        ...(pruneData.pruned?.revokedUrl
+          ? [{ label: 'Revoke EAC Tx', url: pruneData.pruned.revokedUrl }]
+          : []),
+        ...(pruneData.pruned?.unregisterUrl
+          ? [{ label: 'Unregister Tx', url: pruneData.pruned.unregisterUrl }]
+          : []),
+        ...(spawnData.spawned?.deployResolverUrl
+          ? [{ label: 'Deploy Resolver Tx', url: spawnData.spawned.deployResolverUrl }]
+          : []),
+        ...(spawnData.spawned?.grantRolesUrl
+          ? [{ label: 'Grant EAC Tx', url: spawnData.spawned.grantRolesUrl }]
+          : []),
+        ...(spawnData.spawned?.registerSubnameUrl
+          ? [{ label: 'Spawn Subname Tx', url: spawnData.spawned.registerSubnameUrl }]
+          : []),
       ];
 
       pushLog({
         kind: 'evolve',
-        title: `Pruned ${data.pruned.fullName} -> Spawned ${data.spawned.fullName}`,
-        details: `Live Universal Resolver V2 resolved ${data.spawned.fullName} -> ${data.spawned.resolvedAddress} | ERC-8004 #${data.spawned.erc8004AgentId}`,
+        title: `Pruned ${pruneData.pruned?.fullName ?? pruneLabel} -> Spawned ${spawnData.spawned?.fullName ?? pruneData.spawnLabel}`,
+        details: `Live Universal Resolver V2 resolved ${spawnData.spawned?.fullName ?? pruneData.spawnLabel} -> ${spawnData.spawned?.resolvedAddress ?? 'pending'} | ERC-8004 #${spawnData.spawned?.erc8004AgentId ?? '?'}`,
         links,
       });
       await onFleetMutated();

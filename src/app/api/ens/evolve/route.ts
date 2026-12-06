@@ -11,10 +11,10 @@ import { safeGetEnsAddress, safeGetEnsText } from '@/lib/ens/resolver';
 import { getFleetAgent } from '@/lib/config/fleet';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 /**
- * Evolution in two 60s-safe steps: `step: 'prune'` then `step: 'spawn'` (omit `step` to run both).
+ * Evolutionary Prune & Spawn on Ethereum Sepolia (supports 2-step `prune` -> `spawn` or single `both`).
  */
 export async function POST(req: Request) {
   try {
@@ -50,7 +50,7 @@ export async function POST(req: Request) {
         revokedUrl: pruned.revokedResolverRolesTxHash
           ? sepoliaTxUrl(pruned.revokedResolverRolesTxHash)
           : null,
-        unregisterUrl: sepoliaTxUrl(pruned.unregisterTxHash),
+        unregisterUrl: pruned.unregisterTxHash ? sepoliaTxUrl(pruned.unregisterTxHash) : null,
       },
       spawned: spawned && {
         label: spawned.label,
@@ -58,9 +58,14 @@ export async function POST(req: Request) {
         agentAddress: spawned.agentAddress,
         resolverAddress: spawned.resolverAddress,
         erc8004AgentId: spawned.erc8004AgentId.toString(),
-        deployResolverUrl: sepoliaTxUrl(spawned.deployResolverTxHash),
-        grantRolesUrl: sepoliaTxUrl(spawned.grantRolesTxHash),
-        registerSubnameUrl: sepoliaTxUrl(spawned.registerSubnameTxHash),
+        alreadyRegistered: spawned.alreadyRegistered,
+        deployResolverUrl: spawned.deployResolverTxHash
+          ? sepoliaTxUrl(spawned.deployResolverTxHash)
+          : null,
+        grantRolesUrl: spawned.grantRolesTxHash ? sepoliaTxUrl(spawned.grantRolesTxHash) : null,
+        registerSubnameUrl: spawned.registerSubnameTxHash
+          ? sepoliaTxUrl(spawned.registerSubnameTxHash)
+          : null,
         resolvedAddress,
         resolvedSignal,
       },

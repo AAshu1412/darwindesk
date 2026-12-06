@@ -194,7 +194,10 @@ export async function deployPermissionedResolverProxy(params: {
     args: [SEPOLIA_ENSV2_ADDRESSES.PermissionedResolverImpl, chosenSalt, initData],
   });
 
-  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await publicClient.waitForTransactionReceipt({
+    hash: txHash,
+    confirmations: 1,
+  });
   const logs = parseEventLogs({
     abi: VERIFIABLE_FACTORY_ABI,
     eventName: 'ProxyDeployed',

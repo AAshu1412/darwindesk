@@ -23,6 +23,7 @@ import type {
 import { type FleetAgentId, ROGUE_CALLERS } from '@/lib/config/fleet';
 import type { WhitelistedVaultSymbol } from '@/lib/config/tokens';
 import { sepoliaAddressUrl } from '@/lib/ens/addresses';
+import { readJsonResponse } from '@/lib/http';
 import { PendingHoldsPanel, type SharedRiskWatchState } from './PendingHoldsPanel';
 import { formatTimelockFraming } from '@/lib/format';
 import { ActionCard } from './ui/ActionCard';
@@ -105,9 +106,8 @@ export function BloxchainDashboard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: allowedToken, amount: allowedAmount }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Allowed trade failed');
-      setBanner({ kind: 'allowed', data: data as AllowedTradeResult });
+      const data = await readJsonResponse<AllowedTradeResult>(res, 'Allowed trade failed');
+      setBanner({ kind: 'allowed', data });
       await onRefresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Allowed trade execution failed');
@@ -125,9 +125,8 @@ export function BloxchainDashboard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, caller, amount: '25', broadcast: true }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Rejection proof failed');
-      setBanner({ kind: 'rejected', data: data as RejectedActionProof });
+      const data = await readJsonResponse<RejectedActionProof>(res, 'Rejection proof failed');
+      setBanner({ kind: 'rejected', data });
       await onRefresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Rejection proof failed');

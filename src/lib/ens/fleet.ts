@@ -616,7 +616,7 @@ export async function executeAgentRecordsUpdate(params: {
           args: [calls],
         });
 
-  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, confirmations: 1 });
   if (receipt.status !== 'success') {
     throw new Error(`ENS record update reverted for ${fullName}: ${sepoliaTxUrl(txHash)}`);
   }
@@ -743,7 +743,10 @@ export async function ensureErc8004AgentId(params: {
     functionName: 'register',
     args: [params.agentUri],
   });
-  const receipt = await params.publicClient.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await params.publicClient.waitForTransactionReceipt({
+    hash: txHash,
+    confirmations: 1,
+  });
   const logs = parseEventLogs({
     abi: ERC8004_IDENTITY_REGISTRY_ABI,
     eventName: 'Registered',
@@ -773,9 +776,10 @@ export async function spawnAgentSubname(params: {
   agentAddress: Address;
   resolverAddress: Address;
   erc8004AgentId: bigint;
-  deployResolverTxHash: Hex;
-  grantRolesTxHash: Hex;
-  registerSubnameTxHash: Hex;
+  alreadyRegistered: boolean;
+  deployResolverTxHash: Hex | null;
+  grantRolesTxHash: Hex | null;
+  registerSubnameTxHash: Hex | null;
 }> {
   const cfg = getPublicEnsConfig();
   const publicClient = createSepoliaPublicClient(cfg.sepoliaRpcUrl);
@@ -786,6 +790,42 @@ export async function spawnAgentSubname(params: {
 
   const userRegistry = await requireUserRegistryAddress(publicClient, cfg.parentLabel);
   const fullName = `${params.label}.${cfg.parentDomain}`;
+
+  // Idempotent guard: if next-gen subname is already REGISTERED, skip re-deploying & re-registering
+  const existingState = await publicClient.readContract({
+    address: userRegistry,
+    abi: PERMISSIONED_REGISTRY_ABI,
+    functionName: 'getState',
+    args: [BigInt(keccak256(toHex(params.label)))],
+  });
+  if (existingState.status === 2) {
+    const existingResolver = await publicClient.readContract({
+      address: userRegistry,
+      abi: PERMISSIONED_REGISTRY_ABI,
+      functionName: 'getResolver',
+      args: [params.label],
+    });
+    const configuredId = getConfiguredErc8004AgentId(params.label);
+    let erc8004AgentId = configuredId ?? 0n;
+    if (configuredId === undefined) {
+      const idText = await safeGetEnsText(publicClient, fullName, 'erc8004.agentId').catch(() => null);
+      if (idText && /^\d+$/.test(idText.trim())) {
+        erc8004AgentId = BigInt(idText.trim());
+      }
+    }
+    return {
+      label: params.label,
+      fullName,
+      agentAddress: agentAccount.address,
+      resolverAddress: getAddress(existingResolver),
+      erc8004AgentId,
+      alreadyRegistered: true,
+      deployResolverTxHash: null,
+      grantRolesTxHash: null,
+      registerSubnameTxHash: null,
+    };
+  }
+
   const profile = getAgentProfile(params.label);
   const endpoints: Ensip26Endpoints = buildAgentEndpoints(params.label, cfg.appBaseUrl);
 
@@ -905,7 +945,7 @@ export async function spawnAgentSubname(params: {
     functionName: 'multicall',
     args: [grantCalls],
   });
-  await publicClient.waitForTransactionReceipt({ hash: grantRolesTxHash });
+  await publicClient.waitForTransactionReceipt({ hash: grantRolesTxHash, confirmations: 1 });
 
   // Register subname in UserRegistry with 0n roleBitmap (zero escalation/transfer rights for agent)
   const registerSubnameTxHash = await ownerWallet.writeContract({
@@ -914,7 +954,7 @@ export async function spawnAgentSubname(params: {
     functionName: 'register',
     args: [params.label, agentAccount.address, zeroAddress, resolverAddress, 0n, expiry],
   });
-  await publicClient.waitForTransactionReceipt({ hash: registerSubnameTxHash });
+  await publicClient.waitForTransactionReceipt({ hash: registerSubnameTxHash, confirmations: 1 });
 
   return {
     label: params.label,
@@ -922,6 +962,7 @@ export async function spawnAgentSubname(params: {
     agentAddress: agentAccount.address,
     resolverAddress,
     erc8004AgentId,
+    alreadyRegistered: false,
     deployResolverTxHash,
     grantRolesTxHash,
     registerSubnameTxHash,
@@ -929,20 +970,23 @@ export async function spawnAgentSubname(params: {
 }
 
 /**
- * Prunes a losing agent subname on-chain:
- * 1. Revokes its EAC permissions on its PermissionedResolver proxy
- * 2. Calls UserRegistry.unregister(currentTokenId) to burn its ERC-1155 token
+ * Prunes a losing agent subname on-chain cleanly and idempotently:
+ * 1. If already unregistered, returns cleanly without failing so retries recover mid-flight timeouts.
+ * 2. Otherwise revokes its EAC permissions on its PermissionedResolver proxy.
+ * 3. Calls UserRegistry.unregister(currentTokenId) to burn its ERC-1155 token.
  */
 export async function pruneAgentSubname(label: string): Promise<{
   label: string;
   fullName: string;
+  alreadyUnregistered: boolean;
   revokedResolverRolesTxHash: Hex | null;
-  unregisterTxHash: Hex;
+  unregisterTxHash: Hex | null;
 }> {
   const cfg = getPublicEnsConfig();
   const publicClient = createSepoliaPublicClient(cfg.sepoliaRpcUrl);
   const ownerWallet = createSepoliaWalletClient(getDeskOwnerPrivateKey(), cfg.sepoliaRpcUrl);
   const userRegistry = await requireUserRegistryAddress(publicClient, cfg.parentLabel);
+  const fullName = `${label}.${cfg.parentDomain}`;
 
   const labelhash = BigInt(keccak256(toHex(label)));
   const state = await publicClient.readContract({
@@ -953,7 +997,13 @@ export async function pruneAgentSubname(label: string): Promise<{
   });
 
   if (state.status !== 2) {
-    throw new Error(`Agent "${label}.${cfg.parentDomain}" is not currently REGISTERED`);
+    return {
+      label,
+      fullName,
+      alreadyUnregistered: true,
+      revokedResolverRolesTxHash: null,
+      unregisterTxHash: null,
+    };
   }
 
   const resolverAddress = await publicClient.readContract({
@@ -978,7 +1028,7 @@ export async function pruneAgentSubname(label: string): Promise<{
       functionName: 'multicall',
       args: [revokeCalls],
     });
-    await publicClient.waitForTransactionReceipt({ hash: revokedResolverRolesTxHash });
+    await publicClient.waitForTransactionReceipt({ hash: revokedResolverRolesTxHash, confirmations: 1 });
   }
 
   // Always pass fresh state.tokenId (ENSv2 mutable token IDs!)
@@ -988,11 +1038,12 @@ export async function pruneAgentSubname(label: string): Promise<{
     functionName: 'unregister',
     args: [state.tokenId],
   });
-  await publicClient.waitForTransactionReceipt({ hash: unregisterTxHash });
+  await publicClient.waitForTransactionReceipt({ hash: unregisterTxHash, confirmations: 1 });
 
   return {
     label,
-    fullName: `${label}.${cfg.parentDomain}`,
+    fullName,
+    alreadyUnregistered: false,
     revokedResolverRolesTxHash,
     unregisterTxHash,
   };
@@ -1053,7 +1104,7 @@ export async function deployUserRegistryProxyForParent(params: {
     functionName: 'deployProxy',
     args: [SEPOLIA_ENSV2_ADDRESSES.UserRegistryImpl, chosenSalt, initData],
   });
-  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, confirmations: 1 });
   const logs = parseEventLogs({
     abi: VERIFIABLE_FACTORY_ABI,
     eventName: 'ProxyDeployed',

@@ -430,15 +430,21 @@ async function migrateEns() {
       ['grant EAC roles', s.grantRolesTxHash],
       ['register subname', s.registerSubnameTxHash],
     ] as const) {
-      links.push(`regime ${name}: ${sepoliaTxUrl(hash)}`);
+      if (hash) {
+        links.push(`regime ${name}: ${sepoliaTxUrl(hash)}`);
+      }
     }
     log(`  -> Registered ${s.fullName} (resolver ${s.resolverAddress}, ERC-8004 #${s.erc8004AgentId})`);
   }
 
   if (await isRegistered('macro')) {
     const p = await pruneAgentSubname('macro');
-    links.push(`macro unregister: ${sepoliaTxUrl(p.unregisterTxHash)}`);
-    log(`  -> Pruned ${p.fullName} (${sepoliaTxUrl(p.unregisterTxHash)})`);
+    if (p.unregisterTxHash) {
+      links.push(`macro unregister: ${sepoliaTxUrl(p.unregisterTxHash)}`);
+      log(`  -> Pruned ${p.fullName} (${sepoliaTxUrl(p.unregisterTxHash)})`);
+    } else {
+      log(`  - macro.${cfg.parentDomain}: already retired`);
+    }
   } else {
     log(`  - macro.${cfg.parentDomain}: already retired`);
   }

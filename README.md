@@ -22,10 +22,10 @@ flowchart LR
   end
 
   ORCH -->|"1. Paid Intel + Live Spot/RSS"| X402
-  ORCH -->|"2a. DeFi Swap Execution"| SWAP
+  ORCH -->|"2a. Verdict, then human Confirm, then swap"| SWAP
   ORCH -->|"2b. Scenario 2/3 only: Hold / Reject"| BLOX
   ORCH -->|"2c. Scoped signal + pnl multicall"| ENS
-  ENS -->|"darwindesk.policy (kill switch, cap)"| ORCH
+  RISK["Autonomous Risk Agent<br/>/api/risk/watch (15s UI poll + 30m GitHub cron)"] -->|"auto-cancel / approve holds"| BLOX
   ORCH -->|"3. Immutable Consensus Bundle"| HCS
 ```
 
@@ -33,7 +33,7 @@ flowchart LR
 
 ## Fleet, Wallets & Scenarios (v2)
 
-Single sources of truth: [`src/lib/config/fleet.ts`](src/lib/config/fleet.ts) (agents, actors, owner policy) and [`src/lib/config/tokens.ts`](src/lib/config/tokens.ts) (Hedera assets, Sepolia vault tokens). Scripts, API routes and UI all read from them.
+Single sources of truth: [`src/lib/config/fleet.ts`](src/lib/config/fleet.ts) (agents, actors, fixed instant cap) and [`src/lib/config/tokens.ts`](src/lib/config/tokens.ts) (Hedera assets, Sepolia vault tokens). Scripts, API routes and UI all read from them.
 
 | Identity | ENS / Account | Bloxchain role | Job |
 | :--- | :--- | :--- | :--- |
@@ -42,17 +42,21 @@ Single sources of truth: [`src/lib/config/fleet.ts`](src/lib/config/fleet.ts) (a
 | `momentum.darwindesk.eth` | | `BROADCASTER_ROLE` | Relays EIP-712 meta-txs |
 | `contrarian.darwindesk.eth` | | none | Counter-views, NoPermission test subject |
 | `risk.darwindesk.eth` | | `RISK_APPROVER` | Signs approvals, cancels holds |
-| `DESK_OWNER` (`darwindesk.eth`) | | Owner | Receives x402 payments, signs the owner policy record |
+| `DESK_OWNER` (`darwindesk.eth`) | | Owner | Receives x402 payments, parent ENS owner |
 
-**Scenario 1 — Live Consensus Trade.** x402 intel → 4-agent debate → honest inventory check → SaucerSwap swap from `USER_WALLET` → regime + lead agent ENS records (signal, `+1.40% | 5 rounds | 4W-1L` PnL) → HCS. No Sepolia vault call. SELL without inventory returns `HOLD_NO_INVENTORY` (`SELL consensus halted: USER_WALLET holds 0 SAUCE`) instead of flipping to BUY. Size above the owner cap returns `ESCALATED_OVER_CAP`. ETH / BTC are analysis-only (no liquid testnet pool): debate, ENS and HCS still run, zero swaps.
+**Scenario 1 — Live Consensus Trade.** Pick HBAR / SAUCE / USDC and an amount (min 0.01 HBAR, fixed instant cap 0.15 HBAR). x402 intel → 4-agent debate → honest inventory check → **verdict shown first**; the swap only runs when the user clicks *Confirm & Execute* (`POST /api/agents/execute-trade`) → regime + lead agent ENS records (signal, `+1.40% | 5 rounds | 4W-1L` PnL) → HCS. Pairs: HBAR/SAUCE, SAUCE/HBAR, USDC/HBAR. No Sepolia vault call. SELL without inventory returns `HOLD_NO_INVENTORY` (`SELL consensus halted: USER_WALLET holds 0 SAUCE`) instead of flipping to BUY. Size above the cap returns `ESCALATED_OVER_CAP` with a "Route to vault hold" button. ETH / BTC are analysis-only (no liquid testnet pool): yellow notice, debate, ENS and HCS still run, zero swaps.
 
-**Scenario 2 — Oversized → Hold.** Pick MockUSDC / MockWETH / MockWBTC and an amount ≥ 0.3. `USER_WALLET` calls `executeWithTimeLock`; the hold appears in the Pending Timelock Holds panel (Tab 1 and Tab 3) with a live countdown and a `Cancel Hold (risk.darwindesk.eth)` button.
+**Scenario 2 — Oversized → Hold.** Pick MockUSDC / MockWETH / MockWBTC and an amount ≥ 0.3. `USER_WALLET` calls `executeWithTimeLock`; the hold appears in the Pending Timelock Holds panel (Tab 1 and Tab 3) with a live countdown. There is no manual cancel button: the Risk Agent decides.
 
-**Scenario 3 — Rogue → Reject.** `USER_WALLET → MockDAI` proves `TargetNotWhitelisted`; `regime` or `contrarian → MockUSDC` proves `NoPermission`. Both broadcast live on Sepolia and log to HCS.
+**Scenario 3 — Rogue → Reject.** `USER_WALLET → MockDAI` proves `TargetNotWhitelisted`; `regime` or `contrarian → vault token` proves `NoPermission`. Both broadcast live on Sepolia and log to HCS.
 
-**Owner policy.** `darwindesk.policy` text record on `darwindesk.eth` (`{"paused":false,"cap":0.15}`), written by `DESK_OWNER` from the Desk Owner Risk Controls strip. When paused, `/api/desk/run-round` returns **423 Locked** before any on-chain call. Note: the demo has no login, so any visitor can toggle it.
+**Autonomous Risk Agent.** `GET/POST /api/risk/watch` (zero LLM calls, keyless Binance `data-api.binance.vision` with CoinGecko fallback) evaluates every pending hold with fixed rules: 24h price change < −8%, intraday (high−low)/low > 18%, USDC depeg > 1% (USDC holds also check ETH/BTC), or ≥ 3 simultaneous holds (cancels the newest). Any hit → `cancelTimeLockExecution` signed as `risk.darwindesk.eth`; once `releaseTime` passes and checks are clean → approve. The UI polls every 15 s while holds exist (toast on each CANCELLED/APPROVED), and [`.github/workflows/risk-watch.yml`](.github/workflows/risk-watch.yml) calls it every 30 min with `Authorization: Bearer $CRON_SECRET` (repo secrets `APP_URL`, `CRON_SECRET`). The timelock is the contract's own 24h: `BasicAccount` hard-codes `MIN_TIME_LOCK_PERIOD = 1 days`, so it can't be shortened for demos (see FEEDBACK.md #8).
 
-**Evolution.** PnL rule: a BUY/SELL call wins if the next HCS-recorded price of the same asset moved its way; PnL% is the sum of signed returns; HOLD scores 0. An agent with ≥ 3 consecutive misses or a rolling score ≤ −2 (last 10 calls, confidence-weighted) is flagged in the round's HCS bundle (`pr`) and the UI runs `POST /api/ens/evolve {step:'prune'}` then `{step:'spawn'}` (each within Vercel's 60s limit).
+**No owner kill switch.** An earlier version had a kill switch and cap slider; with no login any visitor could pause the desk, so both were removed. The instant cap is the fixed constant `FIXED_INSTANT_TRADE_CAP_HBAR = 0.15`.
+
+**Evolution.** PnL rule: a BUY/SELL call wins if the next HCS-recorded price of the same asset moved its way; PnL% is the sum of signed returns; HOLD scores 0. An agent with ≥ 3 consecutive misses or a rolling score ≤ −2 (last 10 calls) is flagged in the round's HCS bundle (`pr`) and the UI runs `POST /api/ens/evolve {step:'prune'}` then `{step:'spawn'}` (route `maxDuration = 300`). Pruning is UI-triggered, not a headless job.
+
+**Other UX.** Launch briefing explains why no wallet is connected; User Profile drawer shows `USER_WALLET` balances and categorised, timestamped Mirror Node history; HCS audit rows are clickable and replay the stored debate read-only; Tab 1 state survives tab switches. Rebalance helper: `pnpm hedera:swap <FROM> <TO> <AMOUNT> [--yes]` (HBAR/SAUCE/USDC).
 
 **Migration.** `pnpm migrate:v2` (idempotent) retired `macro`, registered `regime`, created `USER_WALLET`, swept funds, deployed and whitelisted MockWETH / MockWBTC, and moved `DESK_REQUESTER` to `USER_WALLET`.
 

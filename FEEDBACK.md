@@ -43,12 +43,17 @@
 8. **Hardcoded `MIN_TIME_LOCK_PERIOD = 1 days` Floor on `BasicAccount` (`BasicFactory`):**
    - **Observed Behavior:** Enforcing a `1 days` (`86,400`s) minimum timelock inside `BasicAccount` (`MIN_TIME_LOCK_PERIOD`) and pinning `BasicAccount` in `BasicFactory` is an excellent mainnet safety invariant, but it prevents configuring shorter timelocks (e.g. `60`–`90` seconds) via `updateTimeLockRequestAndApprove` on Sepolia for live hackathon demos and QA of post-expiry `approveTimeLockExecution` settlement.
    - **Suggestion:** Consider offering an optional testnet/dev-only `BasicFactoryTestnet` deployment (or testnet configuration note) alongside the canonical `1 days` `BasicAccount` so integrators can verify live timelock expiration + delayed approval end-to-end without waiting 24 hours.
-8. **Re-pointing a Role Needs Explicit `REVOKE_WALLET` Actions (v2 migration)**:
+9. **Re-pointing a Role Needs Explicit `REVOKE_WALLET` Actions (v2 migration)**:
    - **Observed Behavior:** Moving `DESK_REQUESTER` from a retired agent to a new `USER_WALLET` is not an "update": `ADD_WALLET` alone leaves the old wallet authorized (and can hit `maxWallets`). We had to diff live `getAuthorizedWallets` against the desired spec and emit `RoleConfigActionType.REVOKE_WALLET` (`encodeRevokeWallet`) **before** `ADD_WALLET` in the same 3-action batch.
    - **Suggestion:** A `syncRoleWallets({ roleHash, desired })` helper (or a documented "replace member" recipe) would make role rotation a one-liner and remove the ordering foot-gun.
-9. **Multi-Target Allowlists Are Per (Selector, Target)**:
+10. **Multi-Target Allowlists Are Per (Selector, Target)**:
    - **Observed Behavior:** Adding `MockWETH` and `MockWBTC` meant one whitelist entry per token for the same `transfer` selector; `flowReadiness` then checks each target. It worked well in a single guard-config batch (`0x21aa3d98…`), but it was not obvious from the quickstart that targets are independent entries rather than a list on the selector.
    - **Suggestion:** Show a 2+ target example in the `GuardController` docs and expose a `getMissingWhitelistTargets(selector, targets)` read helper.
-10. **Revert Proofs Show Empty Data on Explorers**:
+11. **Revert Proofs Show Empty Data on Explorers**:
    - **Observed Behavior:** Broadcasting a deliberately failing `executeWithTimeLock` (rogue target / zero-role caller) needs an explicit `gas` override (viem otherwise refuses after the failed estimate), and the mined receipt only shows `status: reverted` with no decoded reason on Etherscan. We simulate first and decode with `explainError(..., { abi: ALL_ERROR_ABI })`, then broadcast the same calldata as the on-chain proof.
    - **Suggestion:** A small `proveRevert(call)` utility returning `{ decodedError, txHash }` would make guardrail demos and CI assertions trivial.
+12. **Timelock Expiry Can't Be Demoed End-to-End on Testnet**:
+   - **Observed Behavior:** We wanted a live auto-approve after expiry in a 3-minute video. `updateTimeLockRequestAndApprove` executes immediately via meta-tx, but `BasicAccount._validateTimeLockBounds` reverts `InvalidTimeLockPeriod(90)` for anything under 1 day, and `BasicFactory` pins `BasicAccount`, so a fresh clone has the same floor.
+   - **Suggestion:** See #8: a testnet-only factory or a documented dev override. Meanwhile we demo hold + autonomous cancel (an off-chain rule engine signing as the `RISK_APPROVER`) live and ship the approve path untested against expiry.
+13. **Autonomous Risk Role Worked Well**:
+   - **Observed Behavior:** Giving the `RISK_APPROVER` wallet `cancelTimeLockExecution` + `approveTimeLockExecution` let a keyless, LLM-free watcher (`/api/risk/watch`, GitHub Actions cron) cancel real pending holds on Sepolia. The role split made this safe to automate: the same key cannot request or broadcast.

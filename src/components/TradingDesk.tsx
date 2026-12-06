@@ -292,6 +292,7 @@ export function TradingDesk({
   fleetSnapshot,
   treasury,
   onRefreshTreasury,
+  onRefreshUserProfile,
   initialHederaState = null,
   riskWatch,
   onOpenEnsTab,
@@ -300,6 +301,7 @@ export function TradingDesk({
   fleetSnapshot: FleetSnapshot | null;
   treasury: BloxchainTreasuryState | null;
   onRefreshTreasury: () => Promise<void> | void;
+  onRefreshUserProfile?: () => Promise<void> | void;
   initialHederaState?: HederaStateResponse | null;
   riskWatch: SharedRiskWatchState;
   onOpenEnsTab: () => void;
@@ -331,6 +333,7 @@ export function TradingDesk({
     error?: string;
   }>({ stage: 'idle', links: [] });
   const syncTimerRef = useRef<number | null>(null);
+  const profileSyncTimerRef = useRef<number | null>(null);
   const initialHederaLoadedRef = useRef(Boolean(initialHederaState));
 
   useEffect(() => {
@@ -412,8 +415,32 @@ export function TradingDesk({
       if (syncTimerRef.current !== null) {
         window.clearTimeout(syncTimerRef.current);
       }
+      if (profileSyncTimerRef.current !== null) {
+        window.clearTimeout(profileSyncTimerRef.current);
+      }
     };
   }, [loadHederaState]);
+
+  function triggerProfileAndHederaSync(includeImmediateHedera = false) {
+    if (includeImmediateHedera) {
+      void loadHederaState();
+    }
+    void onRefreshUserProfile?.();
+
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      void loadHederaState();
+    }, 4000);
+
+    if (profileSyncTimerRef.current !== null) {
+      window.clearTimeout(profileSyncTimerRef.current);
+    }
+    profileSyncTimerRef.current = window.setTimeout(() => {
+      void onRefreshUserProfile?.();
+    }, 4000);
+  }
 
   async function handleRunAutonomousRound() {
     setRunningRound(true);
@@ -488,12 +515,7 @@ export function TradingDesk({
         });
       }
 
-      if (syncTimerRef.current !== null) {
-        window.clearTimeout(syncTimerRef.current);
-      }
-      syncTimerRef.current = window.setTimeout(() => {
-        void loadHederaState();
-      }, 4000);
+      triggerProfileAndHederaSync(false);
     } catch (err) {
       setRoundError(err instanceof Error ? err.message : 'Autonomous round failed');
     } finally {
@@ -545,7 +567,7 @@ export function TradingDesk({
             }
           : prev,
       );
-      void loadHederaState();
+      triggerProfileAndHederaSync(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'SaucerSwap execution failed';
       setSwapExecError(msg);

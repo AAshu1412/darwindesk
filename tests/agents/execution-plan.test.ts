@@ -27,13 +27,13 @@ describe('decideTrade', () => {
     const d = decideTrade({ ...base, asset: 'SAUCE', direction: 'BUY', inventory: { HBAR: 10 } });
     expect(d).toMatchObject({ code: 'EXECUTE', tokenIn: 'HBAR', tokenOut: 'SAUCE', amountIn: '0.100000' });
     const sell = decideTrade({ ...base, asset: 'HBAR', direction: 'SELL', inventory: { HBAR: 10 } });
-    expect(sell).toMatchObject({ code: 'EXECUTE', tokenIn: 'HBAR', tokenOut: 'USDC' });
-    const buyHbar = decideTrade({ ...base, asset: 'HBAR', direction: 'BUY', inventory: { USDC: 5 } });
-    expect(buyHbar).toMatchObject({ tokenIn: 'USDC', tokenOut: 'HBAR', amountIn: '0.020000' });
+    expect(sell).toMatchObject({ code: 'EXECUTE', tokenIn: 'HBAR', tokenOut: 'SAUCE' });
+    const buyHbar = decideTrade({ ...base, asset: 'HBAR', direction: 'BUY', inventory: { SAUCE: 5 } });
+    expect(buyHbar).toMatchObject({ tokenIn: 'SAUCE', tokenOut: 'HBAR', amountIn: '1.000000' });
   });
 
   it('escalates sizes above the owner cap and refuses analysis-only assets', () => {
-    expect(decideTrade({ ...base, notionalHbar: 0.2, asset: 'HBAR', direction: 'BUY', inventory: { USDC: 5 } }).code).toBe(
+    expect(decideTrade({ ...base, notionalHbar: 0.2, asset: 'HBAR', direction: 'BUY', inventory: { SAUCE: 5 } }).code).toBe(
       'ESCALATED_OVER_CAP',
     );
     expect(decideTrade({ ...base, notionalHbar: 0.2, asset: 'SAUCE', direction: 'HOLD', inventory: { HBAR: 5 } }).code).toBe(
@@ -67,7 +67,7 @@ describe('decideTrade', () => {
     expect(minSellHbar).toMatchObject({
       code: 'EXECUTE',
       tokenIn: 'HBAR',
-      tokenOut: 'USDC',
+      tokenOut: 'SAUCE',
       amountIn: '0.010000',
     });
 

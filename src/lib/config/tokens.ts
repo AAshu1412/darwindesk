@@ -38,7 +38,7 @@ export const HEDERA_ASSETS: Record<HederaAssetSymbol, HederaAsset> = {
     tokenId: SAUCERSWAP_TESTNET.whbarTokenId,
     evm: SAUCERSWAP_TESTNET.whbarTokenEvm,
     tradableOnTestnet: true,
-    quoteSymbol: 'USDC',
+    quoteSymbol: 'SAUCE',
     coingeckoId: 'hedera-hashgraph',
     binanceSymbol: 'HBARUSDT',
   },

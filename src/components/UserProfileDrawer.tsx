@@ -42,43 +42,66 @@ function fmtBalance(v: string | undefined): string {
 
 export function UserProfileButton({
   initialProfile = null,
+  profile: controlledProfile,
+  loading: controlledLoading,
+  error: controlledError,
+  onRefresh,
 }: {
   initialProfile?: UserProfile | null;
+  profile?: UserProfile | null;
+  loading?: boolean;
+  error?: string | null;
+  onRefresh?: () => Promise<void> | void;
 }) {
+  const isControlled = onRefresh !== undefined;
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(initialProfile);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [internalProfile, setInternalProfile] = useState<UserProfile | null>(initialProfile);
+  const [internalLoading, setInternalLoading] = useState(false);
+  const [internalError, setInternalError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (initialProfile) {
-      setProfile((prev) => prev ?? initialProfile);
+    if (!isControlled && initialProfile) {
+      setInternalProfile((prev) => prev ?? initialProfile);
     }
-  }, [initialProfile]);
+  }, [isControlled, initialProfile]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const fetchOwnProfile = useCallback(async () => {
+    setInternalLoading(true);
+    setInternalError(null);
     try {
       const res = await fetch('/api/user/profile', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Profile lookup failed');
-      setProfile(data as UserProfile);
+      setInternalProfile(data as UserProfile);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Profile lookup failed');
+      setInternalError(err instanceof Error ? err.message : 'Profile lookup failed');
     } finally {
-      setLoading(false);
+      setInternalLoading(false);
     }
   }, []);
+
+  const load = useCallback(async () => {
+    if (onRefresh) {
+      await onRefresh();
+      return;
+    }
+    await fetchOwnProfile();
+  }, [onRefresh, fetchOwnProfile]);
+
+  const profile = isControlled ? (controlledProfile ?? null) : internalProfile;
+  const loading = isControlled ? Boolean(controlledLoading) : internalLoading;
+  const error = isControlled ? (controlledError ?? null) : internalError;
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!isControlled) {
+      void fetchOwnProfile();
+    }
+  }, [isControlled, fetchOwnProfile]);
 
   useEffect(() => {
     if (!open) return;

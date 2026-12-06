@@ -55,7 +55,9 @@ export function FleetDashboard({
   const [treasuryLoading, setTreasuryLoading] = useState(true);
   const [treasuryError, setTreasuryError] = useState<string | null>(null);
   const [preloadedHedera, setPreloadedHedera] = useState<HederaStateResponse | null>(null);
-  const [preloadedProfile, setPreloadedProfile] = useState<UserProfile | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   // Shared autonomous Risk Agent Watcher + global cross-tab toast queue
   const [watching, setWatching] = useState(false);
@@ -105,6 +107,21 @@ export function FleetDashboard({
     }
   }, []);
 
+  const refreshUserProfile = useCallback(async () => {
+    setProfileLoading(true);
+    setProfileError(null);
+    try {
+      const res = await fetch('/api/user/profile', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Profile lookup failed');
+      setUserProfile(data as UserProfile);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Profile lookup failed');
+    } finally {
+      setProfileLoading(false);
+    }
+  }, []);
+
   // Determine on client mount whether the pre-desk briefing was already dismissed this session.
   useEffect(() => {
     if (focusAgent) {
@@ -119,7 +136,7 @@ export function FleetDashboard({
     }
   }, [focusAgent]);
 
-  // Once the desk itself is visible, ensure live Sepolia fleet + treasury are populated.
+  // Once the desk itself is visible, ensure live Sepolia fleet + treasury + user profile are populated.
   useEffect(() => {
     if (showBriefing !== false || initialLoadsStartedRef.current) return;
     initialLoadsStartedRef.current = true;
@@ -133,7 +150,10 @@ export function FleetDashboard({
     } else {
       setTreasuryLoading(false);
     }
-  }, [showBriefing, snapshot, initialError, treasury, refreshFleet, refreshTreasury]);
+    if (!userProfile) {
+      void refreshUserProfile();
+    }
+  }, [showBriefing, snapshot, initialError, treasury, userProfile, refreshFleet, refreshTreasury, refreshUserProfile]);
 
   function handleEnterFromBriefing(preloaded: PreloadedDeskData) {
     initialLoadsStartedRef.current = true;
@@ -153,7 +173,9 @@ export function FleetDashboard({
       setPreloadedHedera(preloaded.hedera as unknown as HederaStateResponse);
     }
     if (preloaded.profile) {
-      setPreloadedProfile(preloaded.profile);
+      setUserProfile(preloaded.profile);
+    } else {
+      void refreshUserProfile();
     }
     setShowBriefing(false);
   }
@@ -289,7 +311,12 @@ export function FleetDashboard({
           />
 
           <div className="flex items-center gap-4">
-            <UserProfileButton initialProfile={preloadedProfile} />
+            <UserProfileButton
+              profile={userProfile}
+              loading={profileLoading}
+              error={profileError}
+              onRefresh={refreshUserProfile}
+            />
             <div
               className="hidden items-center gap-3 md:flex"
               title="All 4 ENSv2 agents sign transactions server-side using their own scoped Sepolia & Hedera testnet wallets so judges can test live on-chain execution immediately."
@@ -327,6 +354,7 @@ export function FleetDashboard({
                 fleetSnapshot={snapshot}
                 treasury={treasury}
                 onRefreshTreasury={refreshTreasury}
+                onRefreshUserProfile={refreshUserProfile}
                 initialHederaState={preloadedHedera}
                 riskWatch={sharedRiskWatch}
                 onOpenEnsTab={() => goTo('ens')}

@@ -1,6 +1,8 @@
+import { FLEET_AGENTS, type FleetAgentId } from './fleet';
+
 export interface AgentProfile {
   label: string;
-  baseRole: 'macro' | 'regime' | 'momentum' | 'contrarian' | 'risk';
+  baseRole: FleetAgentId;
   displayName: string;
   roleTitle: string;
   strategySummary: string;
@@ -11,10 +13,7 @@ export interface AgentProfile {
   tools: string[];
 }
 
-export const CORE_AGENT_PROFILES: Record<
-  'macro' | 'regime' | 'momentum' | 'contrarian' | 'risk',
-  AgentProfile
-> = {
+export const CORE_AGENT_PROFILES: Record<FleetAgentId, AgentProfile> = {
   regime: {
     label: 'regime',
     baseRole: 'regime',
@@ -28,19 +27,6 @@ export const CORE_AGENT_PROFILES: Record<
     generation: 1,
     tools: ['classify_market_regime', 'read_liquidity_flows', 'publish_ens_signal'],
   },
-  macro: {
-    label: 'macro',
-    baseRole: 'macro',
-    displayName: 'Macro Strategist',
-    roleTitle: 'Global Liquidity & Rates Analyst',
-    strategySummary:
-      'Monitors US Treasury yields, DXY, Fed liquidity, and BTC/ETH ETF flows to set directional macro regime bias.',
-    riskProfile: 'Medium conviction, 24h-7d horizon, max 25% portfolio allocation per signal.',
-    defaultSignal: 'NEUTRAL-BULLISH | DXY softening; ETH/BTC structural bid intact (conf: 0.71)',
-    defaultPnl: '+0.00% (0 trades | Gen 1 baseline)',
-    generation: 1,
-    tools: ['fetch_macro_regime', 'evaluate_etf_flows', 'publish_ens_signal'],
-  },
   momentum: {
     label: 'momentum',
     baseRole: 'momentum',
@@ -50,7 +36,7 @@ export const CORE_AGENT_PROFILES: Record<
       'Tracks multi-timeframe breakout velocity, funding rates, and DEX volume surges on ETH and HBAR pairs.',
     riskProfile: 'Aggressive trend-following, 1h-24h horizon, strict trailing stop guardrails.',
     defaultSignal: 'LONG BIAS | Higher-low structure holding above 20-EMA (conf: 0.78)',
-    defaultPnl: '+0.00% (0 trades | Gen 1 baseline)',
+    defaultPnl: '0.00% | 0 rounds | 0W-0L',
     generation: 1,
     tools: ['scan_orderflow_momentum', 'compute_breakout_score', 'publish_ens_signal'],
   },
@@ -63,7 +49,7 @@ export const CORE_AGENT_PROFILES: Record<
       'Detects extreme perpetual funding, social euphoria/panic, and overextended RSI divergences to fade crowded consensus.',
     riskProfile: 'Counter-trend mean reversion, tight invalidation, max 15% sizing.',
     defaultSignal: 'CAUTIOUS | Crowded longs detected; watching liquidation cluster (conf: 0.64)',
-    defaultPnl: '+0.00% (0 trades | Gen 1 baseline)',
+    defaultPnl: '0.00% | 0 rounds | 0W-0L',
     generation: 1,
     tools: ['detect_crowded_funding', 'score_sentiment_divergence', 'publish_ens_signal'],
   },
@@ -76,13 +62,13 @@ export const CORE_AGENT_PROFILES: Record<
       'Enforces portfolio VAR limits, slippage caps, and position concentration bounds before consensus trades hit treasury.',
     riskProfile: 'Defensive capital preservation, veto authority on excess drawdown or volatility spikes.',
     defaultSignal: 'GREEN | Realized vol within 30d bounds; treasury exposure approved (conf: 0.89)',
-    defaultPnl: '+0.00% (0 vetoes | Gen 1 baseline)',
+    defaultPnl: '0.00% | 0 rounds | 0W-0L',
     generation: 1,
     tools: ['check_portfolio_var', 'validate_trade_guardrails', 'publish_ens_signal'],
   },
 };
 
-export const BASE_AGENT_LABELS = ['macro', 'momentum', 'contrarian', 'risk'] as const;
+export const BASE_AGENT_LABELS: readonly string[] = FLEET_AGENTS.map((a) => a.label);
 
 export function getCandidateAgentLabels(maxGeneration = 3): string[] {
   const candidates: string[] = [...BASE_AGENT_LABELS];
@@ -115,6 +101,6 @@ export function getAgentProfile(label: string): AgentProfile {
     displayName: `${baseProfile.displayName} (Gen ${gen})`,
     strategySummary: `${baseProfile.strategySummary} [Mutated Gen ${gen}: tighter drawdown stops & adaptive signal weighting]`,
     defaultSignal: `EVOLVED GEN-${gen} | Adaptive policy initialized; awaiting first debate round (conf: 0.75)`,
-    defaultPnl: `+0.00% (0 trades | Gen ${gen} spawn)`,
+    defaultPnl: '0.00% | 0 rounds | 0W-0L',
   };
 }

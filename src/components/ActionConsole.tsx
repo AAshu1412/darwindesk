@@ -51,9 +51,9 @@ export function ActionConsole({
   onFleetMutated: () => Promise<void>;
 }) {
   const labels = agents.map((a) => a.label);
-  const [selectedAgent, setSelectedAgent] = useState<string>(labels[0] || 'macro');
+  const [selectedAgent, setSelectedAgent] = useState<string>(labels[0] || 'regime');
   const [signalDraft, setSignalDraft] = useState<string>('');
-  const [attackerLabel, setAttackerLabel] = useState<string>(labels[0] || 'macro');
+  const [attackerLabel, setAttackerLabel] = useState<string>(labels[0] || 'regime');
   const [targetLabel, setTargetLabel] = useState<string>(labels[2] || labels[1] || 'contrarian');
   const [pruneLabel, setPruneLabel] = useState<string>(labels[1] || labels[0] || 'momentum');
 

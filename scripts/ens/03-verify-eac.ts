@@ -19,11 +19,11 @@ async function main() {
   console.log('============================================================');
   console.log(`Parent Domain: ${cfg.parentDomain}\n`);
 
-  // 1. Allowed Write: `macro` updates its own `darwindesk.signal`
-  console.log('[Test 1] Allowed Write: macro updates macro.<domain> "darwindesk.signal"...');
-  const signalText = `VERIFIED EAC UPDATE (${new Date().toISOString()}) | Macro bias: RISK-ON`;
+  // 1. Allowed Write: `regime` updates its own `darwindesk.signal`
+  console.log('[Test 1] Allowed Write: regime updates regime.<domain> "darwindesk.signal"...');
+  const signalText = `VERIFIED EAC UPDATE (${new Date().toISOString()}) | REGIME: risk-on`;
   const allowed = await executeAllowedSignalUpdate({
-    label: 'macro',
+    label: 'regime',
     signalText,
   });
   console.log(`  PASS -> Tx confirmed: ${allowed.txHash}`);
@@ -35,12 +35,12 @@ async function main() {
     throw new Error(`Read-back mismatch! Expected "${signalText}", got "${resolvedBack}"`);
   }
 
-  // 2. Unauthorized Cross-Agent Write: `macro` tries to overwrite `contrarian.<domain>`'s `darwindesk.pnl`
+  // 2. Unauthorized Cross-Agent Write: `regime` tries to overwrite `contrarian.<domain>`'s `darwindesk.pnl`
   console.log(
-    '\n[Test 2] Unauthorized Cross-Agent Tamper: macro tries to write contrarian.<domain> "darwindesk.pnl"...',
+    '\n[Test 2] Unauthorized Cross-Agent Tamper: regime tries to write contrarian.<domain> "darwindesk.pnl"...',
   );
   const crossTamper = await simulateTamperAttack({
-    attackerLabel: 'macro',
+    attackerLabel: 'regime',
     targetLabel: 'contrarian',
     key: 'darwindesk.pnl',
     value: '+9999% FAKE_PNL',
@@ -51,13 +51,13 @@ async function main() {
   console.log(`  PASS (Blocked on-chain by EAC) -> ${crossTamper.revert.summary}`);
   console.log(`       Target Resolver: ${crossTamper.resolverUrl}`);
 
-  // 3. Unauthorized Protected-Key Write: `macro` tries to overwrite its own `agent-context`
+  // 3. Unauthorized Protected-Key Write: `regime` tries to overwrite its own `agent-context`
   console.log(
-    '\n[Test 3] Unauthorized Protected-Key Tamper: macro tries to overwrite its own "agent-context"...',
+    '\n[Test 3] Unauthorized Protected-Key Tamper: regime tries to overwrite its own "agent-context"...',
   );
   const selfTamper = await simulateTamperAttack({
-    attackerLabel: 'macro',
-    targetLabel: 'macro',
+    attackerLabel: 'regime',
+    targetLabel: 'regime',
     key: 'agent-context',
     value: 'HIJACKED CONTEXT',
   });

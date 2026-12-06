@@ -33,7 +33,6 @@ import {
 } from '../src/lib/config/env';
 import { FLEET_AGENTS } from '../src/lib/config/fleet';
 import {
-  discoverBestSaucerSwapPath,
   getWhitelistedVaultTokens,
   HEDERA_ASSETS,
   XSAUCE_TOKEN,
@@ -52,7 +51,7 @@ import {
   transferHbarToAccountOrAlias,
 } from '../src/lib/hedera/accounts';
 import { hashscanAccountUrl, hashscanTxUrl, SAUCERSWAP_TESTNET } from '../src/lib/hedera/config';
-import { executeSaucerSwapHbarForSauce } from '../src/lib/hedera/defi';
+import { discoverBestSaucerSwapPath, executeSaucerSwap } from '../src/lib/hedera/defi';
 
 const ENV_FILE = '.env.local';
 const ERC20_ABI = parseAbi([
@@ -62,6 +61,8 @@ const ERC20_ABI = parseAbi([
 const SEPOLIA_AGENT_MIN_ETH = parseEther('0.025');
 const SEPOLIA_USER_MIN_ETH = parseEther('0.035');
 const HEDERA_MACRO_CUSHION_HBAR = 0.05;
+/** HBAR kept in macro until its SAUCE transfer is done (covers the token-transfer fee). */
+const HEDERA_MACRO_SAUCE_FEE_HBAR = 0.2;
 const HEDERA_OWNER_FLOOR_HBAR = 2.5;
 const USDC = HEDERA_ASSETS.USDC;
 
@@ -131,11 +132,14 @@ async function sendEth(fromKey: Hex, to: Address, value: bigint, label: string) 
   log(`  -> ${label}: ${formatEther(value)} ETH (${sepoliaTxUrl(hash)})`);
 }
 
-/** ETH a wallet can send while leaving exactly enough for one plain transfer's gas. */
+const SEPOLIA_DUST_ETH = parseEther('0.0002');
+
+/** ETH a wallet can send after a 2x gas reserve; 0 for dust balances below 0.0002 ETH. */
 async function spendableEth(address: Address): Promise<bigint> {
   const pub = createSepoliaPublicClient();
   const [balance, fees] = await Promise.all([pub.getBalance({ address }), pub.estimateFeesPerGas()]);
-  const gasCost = 21_000n * ((fees.maxFeePerGas ?? 0n) * 12n / 10n);
+  if (balance < SEPOLIA_DUST_ETH) return 0n;
+  const gasCost = 2n * 21_000n * (fees.maxFeePerGas ?? 0n);
   return balance > gasCost ? balance - gasCost : 0n;
 }
 
@@ -192,7 +196,7 @@ async function sweepSepolia(accountAddress: Address) {
   if (macroKey) {
     const rest = await spendableEth(privateKeyToAccount(macroKey).address);
     if (rest > 0n) await sendEth(macroKey, userAddr, rest, 'macro sweep -> USER_WALLET');
-    else log('  - macro ETH already swept');
+    else log('  - macro ETH below 0.0002 dust threshold: skipping sweep');
   }
 
   const userBal = await pub.getBalance({ address: userAddr });
@@ -275,6 +279,31 @@ async function sweepHedera(): Promise<{ userAccountId: string }> {
     const key = await ensureHederaAccountKeyPopulated({ accountId: userAccountId, rawPrivateKey: userKey });
     log(`  - USER_WALLET key: ${key.alreadyPopulated ? 'already populated' : `populated (${key.keyType ?? 'ECDSA'})`}`);
 
+    // Fund USER_WALLET before any association: each one costs HBAR and 1 HBAR is not enough for both.
+    const sweepMacroHbar = async (keep: number, label: string) => {
+      if (!macro) return;
+      const fresh = await fetchMirrorAccount(macro.accountId);
+      const spare = Number(fresh.hbarBalance) - keep;
+      if (spare > 0.01) {
+        const txId = await transferHbarToAccountOrAlias({
+          client: macro.client,
+          fromAccountId: macro.accountId,
+          toAccountOrEvmAddress: userAccountId,
+          hbarAmount: roundDownHbar(spare),
+        });
+        links.push(`${label}: ${hashscanTxUrl(txId)}`);
+        log(`  -> ${label}: ${roundDownHbar(spare)} HBAR (${hashscanTxUrl(txId)})`);
+      } else {
+        log(`  - ${label}: nothing above ${keep} HBAR to sweep`);
+      }
+    };
+    await sweepMacroHbar(HEDERA_MACRO_SAUCE_FEE_HBAR, 'macro HBAR sweep -> USER_WALLET');
+    const fundedBal = Number((await fetchMirrorAccount(userAccountId)).hbarBalance);
+    if (fundedBal < 5 && owner && owner.balance > 3) {
+      const topUp = Math.min(5 - fundedBal, owner.balance - HEDERA_OWNER_FLOOR_HBAR);
+      if (topUp > 0.01) await payHbar([owner], userAccountId, topUp, 'DESK_OWNER top-up -> USER_WALLET');
+    }
+
     for (const [sym, tokenId] of [
       ['SAUCE', SAUCERSWAP_TESTNET.sauceTokenId],
       ['USDC', USDC.tokenId!],
@@ -298,26 +327,7 @@ async function sweepHedera(): Promise<{ userAccountId: string }> {
         log('  - macro SAUCE: 0 (nothing to move)');
       }
 
-      const fresh = await fetchMirrorAccount(macro.accountId);
-      const spare = Number(fresh.hbarBalance) - HEDERA_MACRO_CUSHION_HBAR;
-      if (spare > 0.01) {
-        const txId = await transferHbarToAccountOrAlias({
-          client: macro.client,
-          fromAccountId: macro.accountId,
-          toAccountOrEvmAddress: userAccountId,
-          hbarAmount: roundDownHbar(spare),
-        });
-        links.push(`macro HBAR sweep -> USER_WALLET: ${hashscanTxUrl(txId)}`);
-        log(`  -> Swept ${roundDownHbar(spare)} HBAR from macro to USER_WALLET (${hashscanTxUrl(txId)})`);
-      } else {
-        log('  - macro HBAR already swept');
-      }
-    }
-
-    const userBal = Number((await fetchMirrorAccount(userAccountId)).hbarBalance);
-    if (userBal < 5 && owner && owner.balance > 3) {
-      const topUp = Math.min(5 - userBal, owner.balance - HEDERA_OWNER_FLOOR_HBAR);
-      if (topUp > 0.01) await payHbar([owner], userAccountId, topUp, 'DESK_OWNER top-up -> USER_WALLET');
+      await sweepMacroHbar(HEDERA_MACRO_CUSHION_HBAR, 'macro final HBAR sweep -> USER_WALLET');
     }
 
     const finalUser = await fetchMirrorAccount(userAccountId);
@@ -374,7 +384,7 @@ async function probeAndSeed(userAccountId: string) {
 
   const sauceBal = await fetchAccountTokenBalance(userAccountId);
   if (Number(sauceBal.balance) < 2 && found['HBAR -> SAUCE']) {
-    const r = await executeSaucerSwapHbarForSauce({ privateKey: userKey, amountHbar: '0.2' });
+    const r = await executeSaucerSwap({ privateKey: userKey, tokenIn: 'HBAR', tokenOut: 'SAUCE', amountIn: '0.2' });
     links.push(`seed 0.2 HBAR -> SAUCE: ${r.explorerUrl}`);
     log(`  -> Swapped 0.2 HBAR -> ${r.expectedOut} SAUCE (${r.explorerUrl})`);
   } else {
@@ -384,12 +394,7 @@ async function probeAndSeed(userAccountId: string) {
   const usdcPath = found['HBAR -> USDC'];
   const usdcBal = await fetchAccountTokenBalance(userAccountId, USDC.tokenId!, USDC.decimals);
   if (usdcPath && Number(usdcBal.balance) < 0.5) {
-    const r = await executeSaucerSwapHbarForSauce({
-      privateKey: userKey,
-      amountHbar: '0.5',
-      path: usdcPath.path,
-      outToken: { symbol: 'USDC', tokenId: USDC.tokenId!, evm: USDC.evm!, decimals: USDC.decimals },
-    });
+    const r = await executeSaucerSwap({ privateKey: userKey, tokenIn: 'HBAR', tokenOut: 'USDC', amountIn: '0.5' });
     links.push(`seed 0.5 HBAR -> USDC: ${r.explorerUrl}`);
     log(`  -> Swapped 0.5 HBAR -> ${r.expectedOut} USDC (${r.explorerUrl})`);
   } else {

@@ -8,6 +8,7 @@ import type { FleetSnapshot } from '@/lib/ens/fleet';
 import { BloxchainDashboard } from './BloxchainDashboard';
 import { FleetView } from './FleetView';
 import { TradingDesk } from './TradingDesk';
+import { UserProfileButton } from './UserProfileDrawer';
 import { Ambient, BrandLink } from './ui/Brand';
 import { Pill, Segmented } from './ui/kit';
 import { Glyph } from './ui/viz';
@@ -113,6 +114,8 @@ export function FleetDashboard({
             }))}
           />
 
+          <div className="flex items-center gap-4">
+          <UserProfileButton />
           <div
             className="hidden items-center gap-3 md:flex"
             title="All 4 ENSv2 agents sign transactions server-side using their own scoped Sepolia & Hedera testnet wallets so judges can test live on-chain execution immediately."
@@ -125,6 +128,7 @@ export function FleetDashboard({
               <span className="absolute inset-0 animate-ping rounded-full bg-up opacity-60" />
               <span className="relative h-2.5 w-2.5 rounded-full bg-up" />
             </span>
+          </div>
           </div>
         </div>
       </header>

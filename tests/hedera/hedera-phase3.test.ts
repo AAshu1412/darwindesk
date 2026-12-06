@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeDeskConsensus } from '../../src/lib/agents/debate';
+import { computeDeskConsensus, formatRegimeSignal } from '../../src/lib/agents/debate';
 import type { AgentDebateVote } from '../../src/lib/agents/llm';
 import {
   hbarToTinybars,
@@ -17,8 +17,9 @@ import {
 
 function makeVote(overrides: Partial<AgentDebateVote>): AgentDebateVote {
   return {
-    agent: 'macro',
-    ensName: 'macro.darwindesk.eth',
+    agent: 'regime',
+    label: 'regime',
+    ensName: 'regime.darwindesk.eth',
     erc8004Id: '1',
     ensip25Verified: true,
     stance: 'BUY',
@@ -67,7 +68,8 @@ describe('Phase 3 Hedera + x402 + Multi-Agent Consensus', () => {
       roundId: 'dd-long-round-id-exceeding-normal-size-999999',
       asset: 'HBAR',
       mode: 'normal',
-      backedAgent: 'momentum',
+      plan: 'HOLD_NO_INVENTORY',
+      pruneLabel: 'momentum-v2',
       priceUsd: 0.089123456,
       change24hPct: 4.5678,
       x402Tx: '0.0.7162784@1733299999.123456789',
@@ -76,7 +78,7 @@ describe('Phase 3 Hedera + x402 + Multi-Agent Consensus', () => {
       bloxTx: `0x${'b'.repeat(64)}`,
       ensTx: `0x${'c'.repeat(64)}`,
       votes: [
-        { a: 'macro', id8004: '12345678901234', s: 'BUY', c: 86, hbar: 0.125 },
+        { a: 'regime', id8004: '12345678901234', s: 'BUY', c: 86, hbar: 0.125 },
         { a: 'momentum', id8004: '2', s: 'BUY', c: 91, hbar: 0.15 },
         { a: 'contrarian', id8004: '3', s: 'HOLD', c: 58, hbar: 0.05 },
         { a: 'risk', id8004: '4', s: 'HOLD', c: 72, hbar: 0.1 },
@@ -84,67 +86,38 @@ describe('Phase 3 Hedera + x402 + Multi-Agent Consensus', () => {
     });
 
     expect(Buffer.byteLength(payload, 'utf8')).toBeLessThanOrEqual(HCS_SAFE_SINGLE_CHUNK_BYTES);
-    const parsed = JSON.parse(payload) as { v: number; d: string; vts: unknown[] };
+    const parsed = JSON.parse(payload) as { v: number; d: string; pl: string; pr: string; vts: unknown[] };
     expect(parsed.v).toBe(1);
+    expect(parsed.pl).toBe('HOLD_NO_INVENTORY');
+    expect(parsed.pr).toBe('momentum-v2');
     expect(parsed.d).toBe('EXECUTE_NORMAL');
     expect(parsed.vts.length).toBe(4);
   });
 
-  it('computes consensus verdicts across normal, oversized-hold, rogue-block, and SELL inventory checks', () => {
+  it('computes honest consensus: direction, lead agent and notional (never flips SELL to BUY)', () => {
     const bullishVotes = [
-      makeVote({ agent: 'macro', stance: 'BUY', confidence: 84, proposedAmountHbar: 0.1 }),
-      makeVote({ agent: 'momentum', stance: 'BUY', confidence: 90, proposedAmountHbar: 0.12 }),
-      makeVote({ agent: 'contrarian', stance: 'HOLD', confidence: 55, proposedAmountHbar: 0.08 }),
-      makeVote({ agent: 'risk', stance: 'HOLD', confidence: 70, proposedAmountHbar: 0.1 }),
+      makeVote({ agent: 'regime', label: 'regime', stance: 'BUY', confidence: 84, proposedAmountHbar: 0.1 }),
+      makeVote({ agent: 'momentum', label: 'momentum-v2', stance: 'BUY', confidence: 90, proposedAmountHbar: 0.12 }),
+      makeVote({ agent: 'contrarian', label: 'contrarian', stance: 'HOLD', confidence: 55, proposedAmountHbar: 0.08 }),
+      makeVote({ agent: 'risk', label: 'risk', stance: 'HOLD', confidence: 70, proposedAmountHbar: 0.1 }),
     ];
-
-    const normalBuy = computeDeskConsensus({
-      votes: bullishVotes,
-      mode: 'normal',
-      sauceBalanceNumeric: 0,
-    });
-    expect(normalBuy.verdict).toBe('EXECUTE_NORMAL');
-    expect(normalBuy.direction).toBe('BUY');
-    expect(normalBuy.leadAgent).toBe('momentum');
-    expect(normalBuy.approvedAmountUsdc).toBe('5');
-
-    const holdOversized = computeDeskConsensus({
-      votes: bullishVotes,
-      mode: 'oversized-hold',
-    });
-    expect(holdOversized.verdict).toBe('HOLD_OVERSIZED');
-    expect(holdOversized.riskVote).toBe('HOLD_FOR_REVIEW');
-    expect(holdOversized.approvedAmountUsdc).toBe('50');
-
-    const rogueBlocked = computeDeskConsensus({
-      votes: bullishVotes,
-      mode: 'rogue-block',
-    });
-    expect(rogueBlocked.verdict).toBe('BLOCK_ROGUE');
-    expect(rogueBlocked.riskVote).toBe('VETO');
+    const buy = computeDeskConsensus(bullishVotes);
+    expect(buy.direction).toBe('BUY');
+    expect(buy.leadAgent).toBe('momentum');
+    expect(buy.leadLabel).toBe('momentum-v2');
+    expect(buy.notionalHbar).toBe(0.11);
 
     const bearishVotes = [
-      makeVote({ agent: 'macro', stance: 'SELL', confidence: 88, proposedAmountHbar: 0.1 }),
-      makeVote({ agent: 'momentum', stance: 'SELL', confidence: 82, proposedAmountHbar: 0.1 }),
-      makeVote({ agent: 'contrarian', stance: 'BUY', confidence: 50, proposedAmountHbar: 0.05 }),
-      makeVote({ agent: 'risk', stance: 'HOLD', confidence: 65, proposedAmountHbar: 0.1 }),
+      makeVote({ agent: 'regime', stance: 'SELL', confidence: 88 }),
+      makeVote({ agent: 'momentum', label: 'momentum', stance: 'SELL', confidence: 82 }),
+      makeVote({ agent: 'contrarian', label: 'contrarian', stance: 'BUY', confidence: 50 }),
+      makeVote({ agent: 'risk', label: 'risk', stance: 'HOLD', confidence: 65 }),
     ];
+    const sell = computeDeskConsensus(bearishVotes);
+    expect(sell.direction).toBe('SELL');
+    expect(sell.leadAgent).toBe('regime');
 
-    // Without SAUCE inventory, falls back cleanly to BUY entry rather than failing swap
-    const noSauceFallback = computeDeskConsensus({
-      votes: bearishVotes,
-      mode: 'normal',
-      sauceBalanceNumeric: 0,
-    });
-    expect(noSauceFallback.direction).toBe('BUY');
-
-    // With SAUCE inventory >= 1, executes SELL (SAUCE -> HBAR)
-    const withSauceSell = computeDeskConsensus({
-      votes: bearishVotes,
-      mode: 'normal',
-      sauceBalanceNumeric: 5.5,
-    });
-    expect(withSauceSell.direction).toBe('SELL');
+    expect(formatRegimeSignal('risk-off', 'ETF | outflows', 7)).toBe('REGIME: risk-off | ETF / outflows | Round 7');
   });
 
   it('parses CoinDesk/CoinTelegraph RSS XML items safely with CDATA and entities', () => {

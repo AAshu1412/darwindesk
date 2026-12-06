@@ -17,18 +17,31 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Trophy,
   Waves,
   X,
   Zap,
 } from 'lucide-react';
 import type { AutonomousRoundResult } from '@/lib/agents/debate';
+import type { TradeDecisionCode } from '@/lib/agents/execution-plan';
 import type { RoundScenarioMode } from '@/lib/agents/llm';
+import { formatPnl } from '@/lib/agents/scoring';
+import type { BloxchainTreasuryState } from '@/lib/bloxchain/operations';
+import { DEFAULT_OWNER_POLICY, type DeskPolicy, type FleetAgentId, ROGUE_CALLERS } from '@/lib/config/fleet';
+import {
+  ANALYSIS_ONLY_NOTICE,
+  getSepoliaVaultTokens,
+  HEDERA_ASSET_SYMBOLS,
+  HEDERA_ASSETS,
+  type HederaAssetSymbol,
+  type WhitelistedVaultSymbol,
+} from '@/lib/config/tokens';
 import type { FleetSnapshot } from '@/lib/ens/fleet';
 import type { DeskHederaAccountView } from '@/lib/hedera/accounts';
 import type { SaucePoolQuote } from '@/lib/hedera/defi';
 import type { MirrorHcsMessage } from '@/lib/hedera/hcs';
-import type { LiveMarketIntelligence, SupportedMarketAsset } from '@/lib/hedera/market-data';
+import type { LiveMarketIntelligence } from '@/lib/hedera/market-data';
+import { DeskOwnerControls } from './DeskOwnerControls';
+import { PendingHoldsPanel } from './PendingHoldsPanel';
 import {
   Button,
   Card,
@@ -41,6 +54,7 @@ import {
   SectionTitle,
   Segmented,
   Skeleton,
+  TextInput,
   TONE_BG,
   TONE_TEXT,
   cx,
@@ -59,7 +73,7 @@ import {
   type MeterRow,
   type SegmentPart,
 } from './ui/viz';
-import { AGENT_ROLES, ROLE_IDENTITY, type AgentRoleKey } from './ui/roles';
+import { AGENT_ROLES, ROLE_IDENTITY, roleIdentity } from './ui/roles';
 
 interface HederaStateResponse {
   network: string;
@@ -88,26 +102,40 @@ const SCENARIO_OPTIONS: Array<{
   {
     id: 'normal',
     label: 'Live Consensus Trade',
-    subtitle: 'x402 + LLM Debate + SaucerSwap + Bloxchain Meta-Tx + ENSv2 + HCS',
+    subtitle: 'USER_WALLET buys x402 intel · 4-agent debate · SaucerSwap swap · ENSv2 signal & PnL · HCS',
     tone: 'up',
   },
   {
     id: 'oversized-hold',
-    label: 'Oversized Trade -> Bloxchain Hold',
-    subtitle: 'Risk holds trade; Bloxchain queues 24h Timelock Hold',
+    label: 'Oversized Trade → Bloxchain Hold',
+    subtitle: 'Vault token request · USER_WALLET executeWithTimeLock · 24h hold, no swap',
     tone: 'hold',
   },
   {
     id: 'rogue-block',
-    label: 'Rogue Agent -> Bloxchain Reject',
-    subtitle: 'Simulated rogue contract call rejected on-chain via PolicyGuard',
+    label: 'Rogue Agent → Bloxchain Reject',
+    subtitle: 'MockDAI target (TargetNotWhitelisted) or zero-role agent (NoPermission), live on Sepolia',
     tone: 'down',
   },
 ];
 
-const ASSETS: SupportedMarketAsset[] = ['HBAR', 'ETH', 'BTC'];
+const ASSETS: HederaAssetSymbol[] = [...HEDERA_ASSET_SYMBOLS];
+const VAULT_TOKENS: WhitelistedVaultSymbol[] = ['MockUSDC', 'MockWETH', 'MockWBTC'];
+type RogueChoice = 'mockdai' | FleetAgentId;
 
-const PIPELINE = ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'SaucerSwap + Bloxchain', 'ENSv2 + HCS Proof'];
+const PIPELINE_BY_MODE: Record<RoundScenarioMode, string[]> = {
+  normal: ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'Honest inventory check + SaucerSwap', 'ENSv2 Signal/PnL + HCS'],
+  'oversized-hold': ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'USER_WALLET executeWithTimeLock', 'ENSv2 Signal + HCS'],
+  'rogue-block': ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'Guardrail revert on Sepolia', 'ENSv2 Signal + HCS'],
+};
+
+const TRADE_LABEL: Record<TradeDecisionCode, string> = {
+  EXECUTE: 'Executed',
+  HOLD_CONSENSUS: 'Hold',
+  HOLD_NO_INVENTORY: 'Halted · no inventory',
+  ESCALATED_OVER_CAP: 'Escalated',
+  ANALYSIS_ONLY: 'Analysis only',
+};
 
 function stanceTone(stance: 'BUY' | 'SELL' | 'HOLD'): Tone {
   if (stance === 'BUY') return 'up';
@@ -115,21 +143,18 @@ function stanceTone(stance: 'BUY' | 'SELL' | 'HOLD'): Tone {
   return 'hold';
 }
 
-function verdictTone(verdict: AutonomousRoundResult['decision']['verdict']): Tone {
-  if (verdict === 'EXECUTE_NORMAL') return 'up';
-  if (verdict === 'HOLD_OVERSIZED') return 'hold';
-  return 'down';
+function roundHeadline(round: AutonomousRoundResult): { label: string; tone: Tone } {
+  if (round.mode === 'oversized-hold') return { label: 'Timelock hold', tone: 'hold' };
+  if (round.mode === 'rogue-block') return { label: 'Rejected', tone: 'down' };
+  const code = round.trade.code;
+  const tone: Tone = code === 'EXECUTE' ? 'up' : code === 'ANALYSIS_ONLY' ? 'accent' : 'hold';
+  return { label: TRADE_LABEL[code], tone };
 }
-
-const VERDICT_LABEL: Record<string, string> = {
-  EXECUTE_NORMAL: 'Execute',
-  HOLD_OVERSIZED: 'Hold for review',
-  BLOCK_ROGUE: 'Blocked',
-};
 
 function decisionTone(decision: string): Tone {
   if (decision.includes('EXECUTE')) return 'up';
-  if (decision.includes('HOLD')) return 'hold';
+  if (decision.includes('HOLD') || decision.includes('ESCALATED')) return 'hold';
+  if (decision.includes('ANALYSIS')) return 'accent';
   if (decision.includes('BLOCK') || decision.includes('REJECT')) return 'down';
   return 'neutral';
 }
@@ -268,15 +293,70 @@ export function TradingDesk({
   const [loadingState, setLoadingState] = useState(true);
   const [stateError, setStateError] = useState<string | null>(null);
 
-  const [selectedAsset, setSelectedAsset] = useState<SupportedMarketAsset>('HBAR');
+  const [selectedAsset, setSelectedAsset] = useState<HederaAssetSymbol>('HBAR');
   const [selectedMode, setSelectedMode] = useState<RoundScenarioMode>('normal');
-  const [backedAgent, setBackedAgent] = useState<AgentRoleKey>('macro');
+  const [vaultToken, setVaultToken] = useState<WhitelistedVaultSymbol>('MockUSDC');
+  const [vaultAmount, setVaultAmount] = useState(getSepoliaVaultTokens().MockUSDC.defaultOversizedAmount);
+  const [rogueTarget, setRogueTarget] = useState<RogueChoice>('mockdai');
+  const [policy, setPolicy] = useState<DeskPolicy>(DEFAULT_OWNER_POLICY);
+  const [treasury, setTreasury] = useState<BloxchainTreasuryState | null>(null);
 
   const [runningRound, setRunningRound] = useState(false);
   const [roundError, setRoundError] = useState<string | null>(null);
   const [lastRound, setLastRound] = useState<AutonomousRoundResult | null>(null);
-  const [backingStats, setBackingStats] = useState({ rounds: 0, aligned: 0 });
+  const [evolution, setEvolution] = useState<{
+    stage: 'idle' | 'pruning' | 'spawning' | 'done' | 'error';
+    links: Array<{ label: string; url: string }>;
+    spawnLabel?: string;
+    error?: string;
+  }>({ stage: 'idle', links: [] });
   const syncTimerRef = useRef<number | null>(null);
+
+  const loadTreasury = useCallback(async () => {
+    try {
+      const res = await fetch('/api/bloxchain/state', { cache: 'no-store' });
+      const data = await res.json();
+      if (res.ok) setTreasury(data as BloxchainTreasuryState);
+    } catch {
+      // Holds panel simply stays empty.
+    }
+  }, []);
+
+  /** Auto-evolution as two follow-up calls so each fits the 60s function limit. */
+  async function runEvolution(pruneLabel: string) {
+    const post = async (step: 'prune' | 'spawn', spawnLabel?: string) => {
+      const res = await fetch('/api/ens/evolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pruneLabel, step, spawnLabel }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Evolution ${step} failed`);
+      return data;
+    };
+    setEvolution({ stage: 'pruning', links: [] });
+    try {
+      const pruned = await post('prune');
+      const links = [
+        ...(pruned.pruned?.revokedUrl ? [{ label: `Revoke ${pruneLabel} EAC roles`, url: pruned.pruned.revokedUrl }] : []),
+        { label: `Unregister ${pruneLabel}`, url: pruned.pruned.unregisterUrl },
+      ];
+      setEvolution({ stage: 'spawning', links, spawnLabel: pruned.spawnLabel });
+      const spawned = await post('spawn', pruned.spawnLabel);
+      setEvolution({
+        stage: 'done',
+        spawnLabel: spawned.spawnLabel,
+        links: [
+          ...links,
+          { label: `Deploy ${spawned.spawnLabel} resolver`, url: spawned.spawned.deployResolverUrl },
+          { label: 'Grant scoped EAC roles', url: spawned.spawned.grantRolesUrl },
+          { label: `Register ${spawned.spawned.fullName}`, url: spawned.spawned.registerSubnameUrl },
+        ],
+      });
+    } catch (err) {
+      setEvolution((prev) => ({ ...prev, stage: 'error', error: err instanceof Error ? err.message : 'Evolution failed' }));
+    }
+  }
 
   const loadHederaState = useCallback(async () => {
     setLoadingState(true);
@@ -307,12 +387,13 @@ export function TradingDesk({
 
   useEffect(() => {
     void loadHederaState();
+    void loadTreasury();
     return () => {
       if (syncTimerRef.current !== null) {
         window.clearTimeout(syncTimerRef.current);
       }
     };
-  }, [loadHederaState]);
+  }, [loadHederaState, loadTreasury]);
 
   async function handleRunAutonomousRound() {
     setRunningRound(true);
@@ -321,22 +402,26 @@ export function TradingDesk({
       const res = await fetch('/api/desk/run-round', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          asset: selectedAsset,
-          mode: selectedMode,
-          backedAgent,
-        }),
+        body: JSON.stringify(
+          selectedMode === 'oversized-hold'
+            ? { mode: selectedMode, vaultToken, vaultAmount }
+            : selectedMode === 'rogue-block'
+              ? { mode: selectedMode, asset: selectedAsset, rogueTarget }
+              : { mode: selectedMode, asset: selectedAsset },
+        ),
       });
       const data = await res.json();
+      if (res.status === 423) {
+        setPolicy((p) => ({ ...p, paused: true }));
+      }
       if (!res.ok) {
         throw new Error(data.error || 'Autonomous round failed');
       }
       const round = data as AutonomousRoundResult;
       setLastRound(round);
-      setBackingStats((prev) => ({
-        rounds: prev.rounds + 1,
-        aligned: prev.aligned + (round.backedAgentAligned ? 1 : 0),
-      }));
+      setEvolution({ stage: 'idle', links: [] });
+      if (round.mode === 'oversized-hold') void loadTreasury();
+      if (round.pruneDecision) void runEvolution(round.pruneDecision.label);
 
       // Optimistically prepend newly submitted HCS audit record before Mirror Node finishes indexing
       if (round.hcsAudit.published && round.hcsAudit.result) {
@@ -349,7 +434,8 @@ export function TradingDesk({
             r: round.roundId,
             a: round.asset,
             p: round.intelligence.prices[round.asset].priceUsd,
-            d: `${round.decision.verdict}:${round.decision.direction}`,
+            d: `${round.mode}:${round.consensus.direction}`,
+            pl: round.trade.code,
           };
         }
 
@@ -398,7 +484,17 @@ export function TradingDesk({
 
   const quote = activeIntel ? activeIntel.prices[selectedAsset] : null;
   const otherAssets = ASSETS.filter((a) => a !== selectedAsset);
-  const alignRate = backingStats.rounds > 0 ? backingStats.aligned / backingStats.rounds : 0;
+  const analysisOnly = Boolean(HEDERA_ASSETS[selectedAsset].analysisOnly);
+  const vaultBalance = treasury?.vaultBalances.find((b) => b.symbol === vaultToken)?.balance;
+  const vaultAmountNum = Number(vaultAmount);
+  const vaultAmountInvalid =
+    !Number.isFinite(vaultAmountNum) || vaultAmountNum < policy.vaultAutoHoldThreshold;
+  const runLabel =
+    selectedMode === 'oversized-hold'
+      ? `Queue hold · ${vaultAmount} ${vaultToken}`
+      : selectedMode === 'rogue-block'
+        ? `Prove reject · ${rogueTarget === 'mockdai' ? 'MockDAI' : rogueTarget}`
+        : `Run live round · ${selectedAsset}`;
 
   const voteParts: SegmentPart[] = lastRound
     ? (['BUY', 'HOLD', 'SELL'] as const).map((stance) => ({
@@ -415,7 +511,7 @@ export function TradingDesk({
         label: (
           <span className="flex items-center gap-2.5">
             <AgentAvatar kind={ROLE_IDENTITY[v.agent].shape} size="sm" />
-            <span className="capitalize">{v.agent}</span>
+            <span>{v.label}</span>
           </span>
         ),
         sublabel: `${v.stance} · ${v.proposedAmountHbar} HBAR`,
@@ -426,7 +522,7 @@ export function TradingDesk({
       }))
     : [];
 
-  const walletAccounts = AGENT_ROLES.map((role) => ({
+  const walletAccounts = (['user', ...AGENT_ROLES] as const).map((role) => ({
     role,
     acct: hederaState?.accounts.find((a) => a.roleKey === role),
   }));
@@ -435,8 +531,8 @@ export function TradingDesk({
     key: role,
     label: (
       <span className="flex items-center gap-2.5">
-        <AgentAvatar kind={ROLE_IDENTITY[role].shape} size="sm" />
-        <span className="capitalize">{role}</span>
+        <AgentAvatar kind={roleIdentity(role).shape} size="sm" />
+        <span className={role === 'user' ? 'font-mono' : 'capitalize'}>{role === 'user' ? 'USER_WALLET' : role}</span>
       </span>
     ),
     sublabel: (
@@ -459,7 +555,7 @@ export function TradingDesk({
           size="lg"
           eyebrow="DarwinDesk · Tri-protocol autonomous desk"
           title="Live Autonomous Trading Desk"
-          description="AI trading desk agents pay for live market intelligence via Blocky402 x402 on Hedera testnet, debate across 4 independent strategies, execute swaps on SaucerSwap under Sepolia Bloxchain guardrails, update ENSv2 signals, and anchor proofs to HCS."
+          description="USER_WALLET buys live market intelligence via Blocky402 x402 on Hedera testnet, four ENSv2 agents debate it, honest trades settle on SaucerSwap, oversized and rogue requests hit Sepolia Bloxchain guardrails, agents publish signal & PnL to ENSv2, and every round is anchored to HCS."
           actions={
             <>
               <Button
@@ -493,6 +589,8 @@ export function TradingDesk({
           </Pill>
         </div>
       </div>
+
+      <DeskOwnerControls onPolicy={setPolicy} />
 
       {stateError && <Notice tone="down" title="Hedera state error">{stateError}</Notice>}
 
@@ -557,6 +655,12 @@ export function TradingDesk({
                   </div>
                 )}
               </div>
+
+              {analysisOnly && selectedMode === 'normal' && (
+                <Notice tone="hold" className="mt-6" icon={<AlertTriangle className="h-4 w-4" />}>
+                  {ANALYSIS_ONLY_NOTICE}
+                </Notice>
+              )}
 
               {activeIntel && (
                 <div className="mt-8 grid grid-cols-2 gap-3">
@@ -667,66 +771,104 @@ export function TradingDesk({
       <Reveal>
         <Card>
           <div className="grid lg:grid-cols-[1.1fr_1fr_0.85fr]">
-            {/* Back an agent */}
+            {/* Round inputs (driven by the selected scenario) */}
             <div className="p-6 sm:p-8">
-              <h3 className="text-[16px] font-semibold text-fg">Back an agent</h3>
-              <p className="mt-1 text-[14px] text-fg-3">Your conviction pick for this round</p>
-              <div role="radiogroup" aria-label="Back an agent" className="mt-5 grid grid-cols-2 gap-2.5">
-                {AGENT_ROLES.map((role) => {
-                  const active = backedAgent === role;
-                  return (
-                    <button
-                      key={role}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => setBackedAgent(role)}
-                      className={cx(
-                        'relative flex items-center gap-3 rounded-2xl p-3 text-left ring-1 ring-inset transition-[background-color,box-shadow] duration-300',
-                        active ? 'bg-white/[0.07] ring-white/30' : 'bg-white/[0.02] ring-white/[0.06] hover:bg-white/[0.05]',
-                      )}
-                    >
-                      <AgentAvatar kind={ROLE_IDENTITY[role].shape} size="sm" />
-                      <span className="min-w-0">
-                        <span className="block text-[14.5px] font-medium capitalize text-fg">{role}</span>
-                        <span className="block truncate text-[12.5px] text-fg-3">{ROLE_IDENTITY[role].title}</span>
-                      </span>
-                      {active && (
-                        <motion.span
-                          layoutId="backed-check"
-                          className="absolute right-2.5 top-2.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-fg text-canvas"
-                        >
-                          <Check className="h-2.5 w-2.5" strokeWidth={3} />
-                        </motion.span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+              {selectedMode === 'normal' && (
+                <>
+                  <h3 className="text-[16px] font-semibold text-fg">Market</h3>
+                  <p className="mt-1 text-[14px] text-fg-3">USER_WALLET trades live on SaucerSwap V1</p>
+                  <Segmented
+                    ariaLabel="Round asset"
+                    layoutId="round-asset"
+                    size="sm"
+                    className="mt-5"
+                    value={selectedAsset}
+                    onChange={setSelectedAsset}
+                    options={ASSETS.map((a) => ({ value: a, label: a }))}
+                  />
+                  <div className="mt-4 text-[13.5px] leading-relaxed text-fg-2">
+                    {analysisOnly ? (
+                      ANALYSIS_ONLY_NOTICE
+                    ) : (
+                      <>
+                        BUY spends <span className="font-mono">{HEDERA_ASSETS[selectedAsset].quoteSymbol}</span>, SELL spends{' '}
+                        <span className="font-mono">{selectedAsset}</span>. No inventory → the round halts with{' '}
+                        <span className="font-mono">HOLD_NO_INVENTORY</span>. Above the{' '}
+                        <span className="font-mono">{policy.maxInstantTradeHbar.toFixed(2)} HBAR</span> cap it escalates.
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
 
-              <div className="mt-7 border-t border-white/[0.06] pt-6">
-                <StatTile
-                  icon={<Trophy className="h-3.5 w-3.5" />}
-                  label="Backed agent alignment score"
-                  value={
-                    <>
-                      <AnimatedNumber value={backingStats.aligned} format={(n) => Math.round(n).toString()} />
-                      <span className="text-fg-3"> / {backingStats.rounds}</span>
-                    </>
-                  }
-                  unit="aligned rounds"
-                  footer={
-                    <>
-                      Currently backing{' '}
-                      <span className="font-mono text-fg-2">
-                        {backedAgent}.{fleetSnapshot?.parentDomain ?? 'darwindesk.eth'}
-                      </span>
-                    </>
-                  }
-                >
-                  <Meter value={alignRate * 100} tone="up" label="Alignment rate" />
-                </StatTile>
-              </div>
+              {selectedMode === 'oversized-hold' && (
+                <>
+                  <h3 className="text-[16px] font-semibold text-fg">Vault token</h3>
+                  <p className="mt-1 text-[14px] text-fg-3">Sepolia Bloxchain BasicAccount · no swap</p>
+                  <Segmented
+                    ariaLabel="Vault token"
+                    layoutId="vault-token"
+                    size="sm"
+                    className="mt-5"
+                    value={vaultToken}
+                    onChange={(t) => {
+                      setVaultToken(t);
+                      setVaultAmount(getSepoliaVaultTokens()[t].defaultOversizedAmount);
+                    }}
+                    options={VAULT_TOKENS.map((t) => ({ value: t, label: t }))}
+                  />
+                  <div className="mt-3">
+                    <Pill tone="neutral">
+                      Vault balance · {vaultBalance !== undefined ? `${Number(vaultBalance).toLocaleString('en-US', { maximumFractionDigits: 6 })} ${vaultToken}` : '…'}
+                    </Pill>
+                  </div>
+                  <label htmlFor="vault-amount" className="mt-5 block text-[13.5px] text-fg-2">
+                    Amount (≥ {policy.vaultAutoHoldThreshold} auto-holds for 24h)
+                  </label>
+                  <TextInput
+                    id="vault-amount"
+                    inputMode="decimal"
+                    className="mt-1.5"
+                    value={vaultAmount}
+                    onChange={(e) => setVaultAmount(e.target.value)}
+                    aria-invalid={vaultAmountInvalid}
+                  />
+                  {vaultAmountInvalid && (
+                    <div className="mt-1.5 text-[13px] text-down-text">
+                      Enter at least {policy.vaultAutoHoldThreshold}; smaller transfers use the Tab 3 allowed meta-tx.
+                    </div>
+                  )}
+                </>
+              )}
+
+              {selectedMode === 'rogue-block' && (
+                <>
+                  <h3 className="text-[16px] font-semibold text-fg">Rogue attempt</h3>
+                  <p className="mt-1 text-[14px] text-fg-3">Broadcast live on Sepolia, logged to HCS</p>
+                  <div role="radiogroup" aria-label="Rogue attempt" className="mt-5 space-y-2">
+                    {(['mockdai', ...ROGUE_CALLERS] as RogueChoice[]).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        role="radio"
+                        aria-checked={rogueTarget === t}
+                        onClick={() => setRogueTarget(t)}
+                        className={cx(
+                          'w-full rounded-2xl p-3.5 text-left ring-1 ring-inset transition-colors',
+                          rogueTarget === t ? 'bg-white/[0.07] ring-white/30' : 'bg-white/[0.02] ring-white/[0.06] hover:bg-white/[0.05]',
+                        )}
+                      >
+                        <span className="block text-[14.5px] font-medium text-fg">
+                          {t === 'mockdai' ? 'USER_WALLET → MockDAI' : `${t}.darwindesk.eth → MockUSDC`}
+                        </span>
+                        <span className="mt-0.5 block font-mono text-[12.5px] text-fg-3">
+                          {t === 'mockdai' ? 'TargetNotWhitelisted' : 'NoPermission (zero Bloxchain roles)'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Scenario */}
@@ -778,7 +920,7 @@ export function TradingDesk({
             <div className="flex flex-col border-t border-white/[0.06] bg-white/[0.015] p-6 sm:p-8 lg:border-l lg:border-t-0">
               <h3 className="text-[16px] font-semibold text-fg">End-to-end pipeline</h3>
               <ol className="mt-5 space-y-3.5">
-                {PIPELINE.map((label, i) => (
+                {PIPELINE_BY_MODE[selectedMode].map((label, i) => (
                   <li key={label} className="flex items-center gap-3 text-[14.5px] text-fg-2">
                     <span
                       className={cx(
@@ -800,11 +942,11 @@ export function TradingDesk({
                   size="lg"
                   className="w-full"
                   onClick={() => void handleRunAutonomousRound()}
-                  disabled={runningRound}
+                  disabled={runningRound || policy.paused || (selectedMode === 'oversized-hold' && vaultAmountInvalid)}
                   busy={runningRound}
                   icon={<Play className="h-4 w-4 fill-current" />}
                 >
-                  {runningRound ? 'Executing round…' : `Run live round · ${selectedAsset}`}
+                  {policy.paused ? 'Desk paused' : runningRound ? 'Executing round…' : runLabel}
                 </Button>
                 <div className="mt-3 flex flex-wrap justify-center gap-1">
                   <Button variant="ghost" size="sm" onClick={onOpenBloxchainTab} icon={<ShieldCheck className="h-3.5 w-3.5" />}>
@@ -851,41 +993,56 @@ export function TradingDesk({
           >
             <Card className="grid lg:grid-cols-[1fr_1.35fr]">
               <div className="p-6 sm:p-9">
-                <div className="text-[14.5px] text-fg-2">Consensus verdict · round {lastRound.roundId}</div>
+                <div className="text-[14.5px] text-fg-2">
+                  Round {lastRound.roundNumber} · {lastRound.asset} · {lastRound.roundId}
+                </div>
                 <motion.div
                   initial={{ opacity: 0, scale: 0.92, filter: 'blur(8px)' }}
                   animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
                   transition={{ duration: 0.7, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
                   className={cx(
                     'mt-3 origin-left text-[3rem] font-semibold leading-none tracking-[-0.045em] sm:text-[3.75rem]',
-                    TONE_TEXT[verdictTone(lastRound.decision.verdict)],
+                    TONE_TEXT[roundHeadline(lastRound).tone],
                   )}
                 >
-                  {VERDICT_LABEL[lastRound.decision.verdict] ?? lastRound.decision.verdict}
+                  {roundHeadline(lastRound).label}
                 </motion.div>
-                <div className="mt-3 font-mono text-[13.5px] text-fg-3">{lastRound.decision.verdict}</div>
+                <div className="mt-3 font-mono text-[13.5px] text-fg-3">{lastRound.trade.code}</div>
 
                 <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/[0.06] pt-6">
                   <StatTile
                     label="Direction"
                     value={
-                      <span className={TONE_TEXT[stanceTone(lastRound.decision.direction)]}>
-                        {lastRound.decision.direction}
+                      <span className={TONE_TEXT[stanceTone(lastRound.consensus.direction)]}>
+                        {lastRound.consensus.direction}
                       </span>
                     }
                   />
                   <StatTile
-                    label="Approved size"
+                    label="Consensus size"
                     value={
                       <AnimatedNumber
-                        value={toNumber(lastRound.decision.approvedAmountHbar)}
-                        format={(n) => n.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                        value={lastRound.consensus.notionalHbar}
+                        format={(n) => n.toLocaleString('en-US', { maximumFractionDigits: 3 })}
                       />
                     }
                     unit="HBAR"
                   />
                 </div>
-                <p className="mt-6 text-[14.5px] leading-relaxed text-fg-2">{lastRound.decision.rationale}</p>
+                <p className="mt-6 text-[14.5px] leading-relaxed text-fg-2">{lastRound.trade.reason}</p>
+                <div className="mt-3 rounded-xl bg-white/[0.03] px-3.5 py-2.5 font-mono text-[13px] text-fg-2 ring-1 ring-inset ring-white/[0.05]">
+                  {lastRound.regimeRead}
+                </div>
+                {lastRound.trade.code === 'ESCALATED_OVER_CAP' && (
+                  <Button
+                    size="sm"
+                    className="mt-4"
+                    onClick={() => setSelectedMode('oversized-hold')}
+                    icon={<ShieldAlert className="h-3.5 w-3.5" />}
+                  >
+                    Route to vault hold (Scenario 2)
+                  </Button>
+                )}
               </div>
 
               <div className="border-t border-white/[0.06] p-6 sm:p-9 lg:border-l lg:border-t-0">
@@ -912,8 +1069,8 @@ export function TradingDesk({
             </div>
             <h3 className="mt-6 text-[17px] font-semibold text-fg">The desk is waiting for its first round</h3>
             <p className="mt-2 max-w-md text-[14.5px] leading-relaxed text-fg-2">
-              Run a live round to pay 0.001 HBAR via Blocky402 x402 and see all four agents argue, vote and
-              reach a guarded verdict.
+              Run a live round: USER_WALLET pays 0.001 HBAR via Blocky402 x402, then all four agents argue, vote
+              and reach a guarded, honest decision.
             </p>
           </Card>
         )}
@@ -922,8 +1079,8 @@ export function TradingDesk({
           {AGENT_ROLES.map((role, cardIndex) => {
             const vote = lastRound?.votes.find((v) => v.agent === role);
             const ensAgent = ensAgents.find((a) => a.label === role || a.label.startsWith(`${role}-`));
-            const isBacked = backedAgent === role;
             const meta = ROLE_IDENTITY[role];
+            const score = vote ? lastRound?.scores[vote.label] : undefined;
             const ensip25Verified = vote?.ensip25Verified ?? ensAgent?.ensip25?.verified ?? false;
             const erc8004Id = vote?.erc8004Id ?? ensAgent?.ensip25?.agentId;
 
@@ -935,7 +1092,7 @@ export function TradingDesk({
                 viewport={{ once: true, margin: '-40px' }}
                 transition={{ duration: 0.7, delay: cardIndex * 0.08, ease: [0.16, 1, 0.3, 1] }}
               >
-                <Card as="article" className={cx('flex h-full flex-col p-6', isBacked && 'ring-1 ring-white/25')}>
+                <Card as="article" className="flex h-full flex-col p-6">
                   <div className="flex items-start justify-between gap-3">
                     <AgentAvatar kind={meta.shape} />
                     {vote ? (
@@ -948,7 +1105,6 @@ export function TradingDesk({
                   </div>
                   <div className="mt-4 flex items-center gap-2">
                     <h3 className="text-[16.5px] font-semibold text-fg">{meta.title}</h3>
-                    {isBacked && <Pill tone="accent">Backed</Pill>}
                   </div>
                   <div className="mt-0.5 break-all font-mono text-[13px] text-fg-3">
                     {vote?.ensName ?? ensAgent?.fullName ?? `${role}.darwindesk.eth`}
@@ -989,6 +1145,7 @@ export function TradingDesk({
                     )}
                     {erc8004Id && <Pill tone="outline">ERC-8004 #{erc8004Id}</Pill>}
                     {vote && <Pill tone="neutral">{vote.provider}</Pill>}
+                    {vote && <Pill tone="outline">PnL {formatPnl(score)}</Pill>}
                   </div>
                 </Card>
               </motion.div>
@@ -1035,29 +1192,33 @@ export function TradingDesk({
                 ) : lastRound.hederaSwap.error ? (
                   <FailureDetail message={lastRound.hederaSwap.error} />
                 ) : (
-                  <div>{lastRound.hederaSwap.skippedReason ?? 'Skipped'}</div>
+                  <div>{lastRound.trade.reason}</div>
                 )}
               </ReceiptStep>
 
               <ReceiptStep
                 index={2}
                 step={3}
-                state={lastRound.sepoliaBloxchain.error ? 'failed' : 'ok'}
+                state={
+                  !lastRound.vaultAction
+                    ? 'skipped'
+                    : lastRound.vaultAction.error && !lastRound.vaultAction.txHash
+                      ? 'failed'
+                      : 'ok'
+                }
                 icon={<ShieldAlert className="h-3.5 w-3.5" />}
                 title="Bloxchain Sepolia"
               >
-                {lastRound.sepoliaBloxchain.error && !lastRound.sepoliaBloxchain.detail ? (
-                  <FailureDetail message={lastRound.sepoliaBloxchain.error} />
+                {!lastRound.vaultAction ? (
+                  <div>No vault leg: Scenario 1 never touches the Sepolia treasury.</div>
+                ) : lastRound.vaultAction.error && !lastRound.vaultAction.txHash ? (
+                  <FailureDetail message={lastRound.vaultAction.error} />
                 ) : (
-                  <div className="break-words">
-                    {lastRound.sepoliaBloxchain.detail ??
-                      lastRound.sepoliaBloxchain.error ??
-                      lastRound.sepoliaBloxchain.actionType}
-                  </div>
+                  <div className="break-words">{lastRound.vaultAction.detail ?? lastRound.vaultAction.actionType}</div>
                 )}
-                {lastRound.sepoliaBloxchain.explorerUrl && lastRound.sepoliaBloxchain.txHash && (
-                  <ExtLink href={lastRound.sepoliaBloxchain.explorerUrl} className="font-mono text-[13.5px]">
-                    {lastRound.sepoliaBloxchain.txHash.slice(0, 18)}...
+                {lastRound.vaultAction?.explorerUrl && lastRound.vaultAction.txHash && (
+                  <ExtLink href={lastRound.vaultAction.explorerUrl} className="font-mono text-[13.5px]">
+                    {lastRound.vaultAction.txHash.slice(0, 18)}...
                   </ExtLink>
                 )}
               </ReceiptStep>
@@ -1065,24 +1226,37 @@ export function TradingDesk({
               <ReceiptStep
                 index={3}
                 step={4}
-                state={lastRound.sepoliaEnsSignal.updated ? 'ok' : lastRound.sepoliaEnsSignal.error ? 'failed' : 'skipped'}
+                state={
+                  lastRound.ensUpdates.some((u) => u.txHash)
+                    ? 'ok'
+                    : lastRound.ensUpdates.some((u) => u.error)
+                      ? 'failed'
+                      : 'skipped'
+                }
                 icon={<Layers className="h-3.5 w-3.5" />}
-                title="ENSv2 Signal"
+                title="ENSv2 Signal & PnL"
               >
-                {!lastRound.sepoliaEnsSignal.updated && lastRound.sepoliaEnsSignal.error ? (
-                  <FailureDetail message={lastRound.sepoliaEnsSignal.error} />
-                ) : (
-                  <div className="break-words">
-                    {lastRound.sepoliaEnsSignal.updated
-                      ? `${lastRound.sepoliaEnsSignal.agentEnsName} → ${lastRound.sepoliaEnsSignal.signalText}`
-                      : 'Skipped'}
+                {lastRound.ensUpdates.map((u) => (
+                  <div key={u.label} className="space-y-1">
+                    {u.error ? (
+                      <FailureDetail message={u.error} />
+                    ) : (
+                      <div className="break-words">
+                        <span className="font-mono text-fg">{u.fullName ?? u.label}</span>
+                        {Object.entries(u.records).map(([k, v]) => (
+                          <div key={k} className="text-[13px]">
+                            <span className="font-mono text-fg-3">{k.replace('darwindesk.', '')}</span> {v}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {u.explorerUrl && u.txHash && (
+                      <ExtLink href={u.explorerUrl} className="font-mono text-[13.5px]">
+                        {u.txHash.slice(0, 18)}...
+                      </ExtLink>
+                    )}
                   </div>
-                )}
-                {lastRound.sepoliaEnsSignal.explorerUrl && lastRound.sepoliaEnsSignal.txHash && (
-                  <ExtLink href={lastRound.sepoliaEnsSignal.explorerUrl} className="font-mono text-[13.5px]">
-                    {lastRound.sepoliaEnsSignal.txHash.slice(0, 18)}...
-                  </ExtLink>
-                )}
+                ))}
               </ReceiptStep>
 
               <ReceiptStep
@@ -1112,12 +1286,56 @@ export function TradingDesk({
         </Reveal>
       )}
 
+      {lastRound?.pruneDecision && (
+        <Reveal key={`prune-${lastRound.roundId}`}>
+          <Notice
+            tone={evolution.stage === 'error' ? 'down' : evolution.stage === 'done' ? 'up' : 'hold'}
+            icon={<Flame className="h-4 w-4" />}
+            title={`Pruning Event · ${lastRound.pruneDecision.label}.darwindesk.eth`}
+          >
+            <div>
+              {lastRound.pruneDecision.reason} · PnL {formatPnl(lastRound.pruneDecision.score)}.{' '}
+              {evolution.stage === 'pruning' && 'Unregistering the subname and revoking its EAC roles…'}
+              {evolution.stage === 'spawning' && `Pruned. Spawning ${evolution.spawnLabel}.darwindesk.eth…`}
+              {evolution.stage === 'done' && `Evolved into ${evolution.spawnLabel}.darwindesk.eth.`}
+              {evolution.stage === 'error' && (
+                <>
+                  {evolution.error}{' '}
+                  <button type="button" className="underline" onClick={() => void runEvolution(lastRound.pruneDecision!.label)}>
+                    Retry
+                  </button>
+                </>
+              )}
+            </div>
+            {evolution.links.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                {evolution.links.map((l) => (
+                  <ExtLink key={l.url} href={l.url} className="text-[13.5px]">
+                    {l.label}
+                  </ExtLink>
+                ))}
+              </div>
+            )}
+          </Notice>
+        </Reveal>
+      )}
+
+      <Reveal>
+        <PendingHoldsPanel
+          holds={treasury?.pendingTransactions ?? []}
+          vaultSymbols={treasury?.vaultBalances.map((b) => b.symbol) ?? VAULT_TOKENS}
+          riskEnsName={treasury?.actors.risk.ensName ?? 'risk.darwindesk.eth'}
+          accountExplorerUrl={treasury?.accountExplorerUrl}
+          onChanged={() => void loadTreasury()}
+        />
+      </Reveal>
+
       {/* ── Wallets + audit trail ──────────────────────────────────────── */}
       <div className="grid gap-5 lg:grid-cols-[1fr_1.6fr]">
         <Reveal>
           <Card className="h-full p-6 sm:p-7">
-            <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">Agent wallets on Hedera</h3>
-            <p className="mb-6 mt-1 text-[14px] text-fg-3">HBAR balance per agent · scaled to the largest</p>
+            <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">Desk wallets on Hedera</h3>
+            <p className="mb-6 mt-1 text-[14px] text-fg-3">USER_WALLET trades; agents only sign · scaled to the largest</p>
             {hederaState ? (
               <MeterList rows={walletRows} />
             ) : (
@@ -1163,7 +1381,7 @@ export function TradingDesk({
                   <tbody className="divide-y divide-white/[0.05]">
                     {hederaState.recentHcsDecisions.map((msg, i) => {
                       const p = msg.parsedJson;
-                      const decision = p ? String(p.d ?? '') : '';
+                      const decision = p ? String(p.pl ?? p.d ?? '') : '';
                       return (
                         <motion.tr
                           key={`${msg.topicId}-${msg.sequenceNumber}`}

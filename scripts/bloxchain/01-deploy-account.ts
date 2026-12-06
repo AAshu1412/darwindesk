@@ -12,6 +12,7 @@ import {
   resolveDeskBloxchainActors,
 } from '../../src/lib/bloxchain/config';
 import { getDeskOwnerPrivateKey } from '../../src/lib/config/env';
+import { FLEET_AGENTS } from '../../src/lib/config/fleet';
 import { MOCK_ERC20_ABI } from '../../src/lib/ens/abis';
 import { SEPOLIA_ENSV2_ADDRESSES, sepoliaAddressUrl, sepoliaTxUrl } from '../../src/lib/ens/addresses';
 import { createSepoliaPublicClient, createSepoliaWalletClient } from '../../src/lib/ens/clients';
@@ -41,7 +42,7 @@ async function main() {
 
   // Safeguard #3: Ensure all 4 agent wallets hold at least 0.02 Sepolia ETH (top up to 0.03 ETH)
   console.log('[1/3] Checking Sepolia ETH gas balances for agent wallets...');
-  const agentIdentities = [actors.macro, actors.momentum, actors.risk, actors.contrarian];
+  const agentIdentities = FLEET_AGENTS.map((a) => actors[a.id]);
   for (const agent of agentIdentities) {
     const balance = await publicClient.getBalance({ address: agent.address });
     if (balance < GAS_TOPUP_THRESHOLD) {

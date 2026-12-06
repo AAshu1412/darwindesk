@@ -81,7 +81,7 @@ describe('ENSIP-28: ENS Name Owned Accounts', () => {
     const account = privateKeyToAccount(generatePrivateKey());
     const now = BigInt(Math.floor(Date.now() / 1000));
     const expiresAt = now + 86400n;
-    const ensName = 'macro.darwindesk.eth';
+    const ensName = 'regime.darwindesk.eth';
 
     const mockClient = {
       getCode: async () => '0x',

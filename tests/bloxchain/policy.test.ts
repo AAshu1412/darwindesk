@@ -62,9 +62,9 @@ const SAMPLE_ACTORS: DeskBloxchainActors = {
     ensName: 'USER_WALLET',
     address: '0x6666666666666666666666666666666666666666',
   },
-  macro: {
-    roleKey: 'macro',
-    ensName: 'macro.darwindesk.eth',
+  regime: {
+    roleKey: 'regime',
+    ensName: 'regime.darwindesk.eth',
     address: '0x2222222222222222222222222222222222222222',
   },
   momentum: {
@@ -112,7 +112,7 @@ describe('Bloxchain Sepolia official catalog & policy configuration', () => {
   });
 
   it('encodes ERC20 transfer executionParams cleanly without a 4-byte selector', () => {
-    const recipient = SAMPLE_ACTORS.macro.address;
+    const recipient = SAMPLE_ACTORS.regime.address;
     const rawAmount = parseUnits('12.5', 6);
     const params = buildErc20TransferParams(recipient, rawAmount);
 

@@ -1,7 +1,7 @@
 # Bloxchain Protocol Developer Feedback (`@bloxchain/sdk@2.0.2` & `@bloxchain/contracts@2.0.0`)
 
 **Project:** DarwinDesk — Evolutionary Governed Multi-Agent Trading Desk (Ethereum Sepolia)
-**Integration Scope:** Official `BasicFactory` → `BasicAccount` clone deployment, `RuntimeRBAC` multi-agent role separation mapped to ENSv2 subnames, `GuardController` target allowlisting (`MockUSDC`), EIP-712 `MetaTransactionSigner` immediate execution, 86,400s `executeWithTimeLock` hold + cancel workflow, and `flowReadiness` verification.
+**Integration Scope:** Official `BasicFactory` → `BasicAccount` clone deployment, `RuntimeRBAC` multi-agent role separation mapped to ENSv2 subnames, `GuardController` target allowlisting (`MockUSDC`, plus `MockWETH` / `MockWBTC` added in v2), EIP-712 `MetaTransactionSigner` immediate execution, 86,400s `executeWithTimeLock` hold + cancel workflow, and `flowReadiness` verification.
 
 ---
 
@@ -40,3 +40,12 @@
 7. **Sepolia EIP-7825 (`16.77M`) Per-Tx Gas Cap on Initial Multi-Role RBAC Batches**:
    - **Observed Behavior:** Combining 12 initial `RuntimeRBAC` actions (`CREATE_ROLE`, `ADD_WALLET`, `ADD_FUNCTION_TO_ROLE` across `RISK_APPROVER`, `DESK_REQUESTER`, and `BROADCASTER_ROLE`) into a single `roleConfigBatchRequestAndApprove` transaction measured ~`20.68M` gas on Ethereum Sepolia, exceeding Sepolia's EIP-7825 `16.77M` (`2^24`) transaction gas cap and reverting at the RPC/block boundary.
    - **Resolution & Suggestion:** Splitting RBAC policy setup via `MAX_RBAC_ACTIONS_PER_BATCH = 3` (`ROLE_CONFIG_BATCH_OUTER_GAS = 12_000_000n` in `src/lib/bloxchain/policy.ts`) kept all 4 batches at ~6–8M gas and achieved `FlowReadiness` OPEN (`1/1` target, `3/3` grants). Recommending a `<= 3–4` action batch size guideline in the `runtime-rbac` quickstart helps multi-agent teams avoid hitting EIP-7825 caps during initial deployment.
+8. **Re-pointing a Role Needs Explicit `REVOKE_WALLET` Actions (v2 migration)**:
+   - **Observed Behavior:** Moving `DESK_REQUESTER` from a retired agent to a new `USER_WALLET` is not an "update": `ADD_WALLET` alone leaves the old wallet authorized (and can hit `maxWallets`). We had to diff live `getAuthorizedWallets` against the desired spec and emit `RoleConfigActionType.REVOKE_WALLET` (`encodeRevokeWallet`) **before** `ADD_WALLET` in the same 3-action batch.
+   - **Suggestion:** A `syncRoleWallets({ roleHash, desired })` helper (or a documented "replace member" recipe) would make role rotation a one-liner and remove the ordering foot-gun.
+9. **Multi-Target Allowlists Are Per (Selector, Target)**:
+   - **Observed Behavior:** Adding `MockWETH` and `MockWBTC` meant one whitelist entry per token for the same `transfer` selector; `flowReadiness` then checks each target. It worked well in a single guard-config batch (`0x21aa3d98…`), but it was not obvious from the quickstart that targets are independent entries rather than a list on the selector.
+   - **Suggestion:** Show a 2+ target example in the `GuardController` docs and expose a `getMissingWhitelistTargets(selector, targets)` read helper.
+10. **Revert Proofs Show Empty Data on Explorers**:
+   - **Observed Behavior:** Broadcasting a deliberately failing `executeWithTimeLock` (rogue target / zero-role caller) needs an explicit `gas` override (viem otherwise refuses after the failed estimate), and the mined receipt only shows `status: reverted` with no decoded reason on Etherscan. We simulate first and decode with `explainError(..., { abi: ALL_ERROR_ABI })`, then broadcast the same calldata as the on-chain proof.
+   - **Suggestion:** A small `proveRevert(call)` utility returning `{ decodedError, txHash }` would make guardrail demos and CI assertions trivial.

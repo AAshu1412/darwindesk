@@ -13,17 +13,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   TerminalSquare,
-  XCircle,
 } from 'lucide-react';
 import type {
   AllowedTradeResult,
   BloxchainTreasuryState,
-  CancelHoldResult,
-  HoldRequestResult,
   RejectedActionProof,
   RejectionDemoMode,
 } from '@/lib/bloxchain/operations';
+import { type FleetAgentId, ROGUE_CALLERS } from '@/lib/config/fleet';
+import type { WhitelistedVaultSymbol } from '@/lib/config/tokens';
 import { sepoliaAddressUrl } from '@/lib/ens/addresses';
+import { PendingHoldsPanel } from './PendingHoldsPanel';
 import { ActionCard } from './ui/ActionCard';
 import {
   Button,
@@ -38,6 +38,7 @@ import {
   Pill,
   Reveal,
   SectionTitle,
+  Segmented,
   Skeleton,
   TextInput,
   TONE_TEXT,
@@ -45,20 +46,18 @@ import {
   type Tone,
 } from './ui/kit';
 import { formatDuration, formatNumber, toNumber } from './ui/format';
-import { AnimatedNumber, HeroFigure, Meter, SegmentedBar, StatTile, type SegmentPart } from './ui/viz';
+import { AnimatedNumber, HeroFigure, SegmentedBar, StatTile, type SegmentPart } from './ui/viz';
 
 type ActionResultBanner =
   | { kind: 'allowed'; data: AllowedTradeResult }
-  | { kind: 'rejected'; data: RejectedActionProof }
-  | { kind: 'hold'; data: HoldRequestResult }
-  | { kind: 'cancel'; data: CancelHoldResult };
+  | { kind: 'rejected'; data: RejectedActionProof };
 
 const BANNER_STYLE: Record<ActionResultBanner['kind'], { tone: Tone; label: string }> = {
   allowed: { tone: 'up', label: 'Executed' },
   rejected: { tone: 'down', label: 'Reverted' },
-  hold: { tone: 'hold', label: 'Held' },
-  cancel: { tone: 'hold', label: 'Vetoed' },
 };
+
+const VAULT_TOKENS: WhitelistedVaultSymbol[] = ['MockUSDC', 'MockWETH', 'MockWBTC'];
 
 function txStatusTone(status: string): Tone {
   if (status === 'COMPLETED') return 'up';
@@ -72,16 +71,6 @@ function titleCase(s: string): string {
   return s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ');
 }
 
-/** Wall clock that ticks every `intervalMs` (client only). */
-function useNow(intervalMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(id);
-  }, [intervalMs]);
-  return now;
-}
-
 const AMOUNT_HINT = 'font-mono text-[13.5px] text-fg-3';
 
 export function BloxchainDashboard() {
@@ -89,8 +78,8 @@ export function BloxchainDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [amountUsdc, setAmountUsdc] = useState('5');
-  const [holdAmountUsdc, setHoldAmountUsdc] = useState('10');
+  const [allowedToken, setAllowedToken] = useState<WhitelistedVaultSymbol>('MockUSDC');
+  const [allowedAmount, setAllowedAmount] = useState('0.1');
   const [banner, setBanner] = useState<ActionResultBanner | null>(null);
 
   const loadState = useCallback(async () => {
@@ -119,7 +108,7 @@ export function BloxchainDashboard() {
       const res = await fetch('/api/bloxchain/allowed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amountUsdc }),
+        body: JSON.stringify({ token: allowedToken, amount: allowedAmount }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Allowed trade failed');
@@ -132,14 +121,14 @@ export function BloxchainDashboard() {
     }
   }
 
-  async function runRejectProof(mode: RejectionDemoMode) {
-    setBusyAction(`reject:${mode}`);
+  async function runRejectProof(mode: RejectionDemoMode, caller?: FleetAgentId) {
+    setBusyAction(`reject:${mode}:${caller ?? ''}`);
     setError(null);
     try {
       const res = await fetch('/api/bloxchain/reject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, amountUsdc: '25', broadcast: true }),
+        body: JSON.stringify({ mode, caller, amount: '25', broadcast: true }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Rejection proof failed');
@@ -152,47 +141,6 @@ export function BloxchainDashboard() {
     }
   }
 
-  async function runHoldSubmit() {
-    setBusyAction('hold');
-    setError(null);
-    try {
-      const res = await fetch('/api/bloxchain/hold', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amountUsdc: holdAmountUsdc }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Timelock hold failed');
-      setBanner({ kind: 'hold', data: data as HoldRequestResult });
-      await loadState();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Timelock hold failed');
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function runCancelHold(txId: string) {
-    setBusyAction(`cancel:${txId}`);
-    setError(null);
-    try {
-      const res = await fetch('/api/bloxchain/cancel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ txId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Cancel hold failed');
-      setBanner({ kind: 'cancel', data: data as CancelHoldResult });
-      await loadState();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Cancel hold failed');
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  const now = useNow(1000);
   const periodSec = toNumber(state?.timeLockPeriodSec);
   const ledgerParts: SegmentPart[] = (() => {
     if (!state) return [];
@@ -214,8 +162,8 @@ export function BloxchainDashboard() {
         description={
           <>
             Shared institutional treasury inside an official Bloxchain <Code>BasicAccount</Code> clone
-            enforcing EIP-712 risk-officer cosigning, broadcaster relay, target allowlists, and a 24h
-            timelock review queue.
+            enforcing EIP-712 risk-officer cosigning, broadcaster relay, a MockUSDC / MockWETH / MockWBTC
+            target allowlist, and a 24h timelock review queue fed by USER_WALLET (DESK_REQUESTER).
           </>
         }
         actions={
@@ -259,13 +207,20 @@ export function BloxchainDashboard() {
                 label="Treasury balance · Sepolia"
                 value={
                   <AnimatedNumber
-                    value={toNumber(state.mockUsdcBalance)}
+                    value={toNumber(state.vaultBalances.find((b) => b.symbol === 'MockUSDC')?.balance)}
                     format={(n) => formatNumber(n, 2)}
                   />
                 }
                 unit="MockUSDC"
                 caption={
                   <span className="flex flex-wrap items-center gap-2">
+                    {state.vaultBalances
+                      .filter((b) => b.symbol !== 'MockUSDC')
+                      .map((b) => (
+                        <Pill key={b.symbol} tone="neutral">
+                          {Number(b.balance).toLocaleString('en-US', { maximumFractionDigits: 6 })} {b.symbol}
+                        </Pill>
+                      ))}
                     {state.accountAddress && (
                       <HashChip
                         label="BasicAccount"
@@ -364,8 +319,6 @@ export function BloxchainDashboard() {
                 >
                   {banner.kind === 'allowed' && <CheckCircle2 className="h-6 w-6" />}
                   {banner.kind === 'rejected' && <Ban className="h-6 w-6" />}
-                  {banner.kind === 'hold' && <Clock className="h-6 w-6" />}
-                  {banner.kind === 'cancel' && <XCircle className="h-6 w-6" />}
                   {BANNER_STYLE[banner.kind].label}
                 </div>
                 <div className="min-w-0 flex-1 sm:border-l sm:border-white/[0.07] sm:pl-5">
@@ -373,12 +326,6 @@ export function BloxchainDashboard() {
                     <div className="text-[15.5px] font-medium text-fg">
                       {banner.kind === 'allowed' && 'Allowed Consensus Trade Executed via EIP-712 Meta-Tx'}
                       {banner.kind === 'rejected' && <>Guardrail Blocked Attack ({banner.data.errorName})</>}
-                      {banner.kind === 'hold' && <>Sensitive Trade Queued in 24h Timelock (txId #{banner.data.txId})</>}
-                      {banner.kind === 'cancel' && (
-                        <>
-                          Held Trade #{banner.data.txId} Cancelled by {banner.data.cancelledByEnsName}
-                        </>
-                      )}
                     </div>
                     {'explorerUrl' in banner.data && banner.data.explorerUrl && (
                       <ExtLink href={banner.data.explorerUrl}>Sepolia Etherscan</ExtLink>
@@ -387,20 +334,14 @@ export function BloxchainDashboard() {
                   {banner.kind === 'allowed' && (
                     <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[13.5px] leading-relaxed text-fg-2">
                       Signer: {banner.data.signerEnsName} → Broadcaster: {banner.data.broadcasterEnsName} | Sent{' '}
-                      {banner.data.amountUsdc} MockUSDC | Treasury: {banner.data.treasuryBalanceBefore} →{' '}
-                      {banner.data.treasuryBalanceAfter} MockUSDC
+                      {banner.data.amount} {banner.data.tokenSymbol} | Treasury: {banner.data.treasuryBalanceBefore} →{' '}
+                      {banner.data.treasuryBalanceAfter} {banner.data.tokenSymbol}
                     </p>
                   )}
                   {banner.kind === 'rejected' && (
                     <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[13.5px] leading-relaxed text-fg-2">
                       Caller: {banner.data.callerEnsName} → Target: {banner.data.targetLabel} | Receipt:{' '}
                       {banner.data.onChainReceiptStatus ?? 'simulated'} | {banner.data.explanation}
-                    </p>
-                  )}
-                  {banner.kind === 'hold' && (
-                    <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[13.5px] leading-relaxed text-fg-2">
-                      Requester: {banner.data.requesterEnsName} | Amount: {banner.data.amountUsdc} MockUSDC | Release
-                      Time: {banner.data.releaseAtIso}
                     </p>
                   )}
                 </div>
@@ -418,7 +359,7 @@ export function BloxchainDashboard() {
             title="Guardrail console"
             description="Each action broadcasts a real transaction. The policy decides the outcome — not the UI."
           />
-          <div className="grid gap-5 lg:grid-cols-3">
+          <div className="grid gap-5 lg:grid-cols-2">
             {/* Card 1: Allowed Meta-Tx Execution */}
             <ActionCard
               index={0}
@@ -431,10 +372,18 @@ export function BloxchainDashboard() {
                 <>
                   <Code>{state.actors.risk.ensName}</Code> signs raw EIP-712 approval;{' '}
                   <Code>{state.actors.momentum.ensName}</Code> broadcasts{' '}
-                  <Code>requestAndApproveExecution</Code> on whitelisted MockUSDC.
+                  <Code>requestAndApproveExecution</Code> on a whitelisted vault token, paying USER_WALLET.
                 </>
               }
             >
+              <Segmented
+                ariaLabel="Vault token"
+                layoutId="allowed-token"
+                size="sm"
+                value={allowedToken}
+                onChange={setAllowedToken}
+                options={VAULT_TOKENS.map((t) => ({ value: t, label: t }))}
+              />
               <div>
                 <FieldLabel htmlFor="blox-allowed-amount">Amount</FieldLabel>
                 <div className="relative">
@@ -442,12 +391,12 @@ export function BloxchainDashboard() {
                     id="blox-allowed-amount"
                     type="text"
                     inputMode="decimal"
-                    value={amountUsdc}
-                    onChange={(e) => setAmountUsdc(e.target.value)}
-                    aria-label="Allowed trade MockUSDC amount"
+                    value={allowedAmount}
+                    onChange={(e) => setAllowedAmount(e.target.value)}
+                    aria-label={`Allowed trade ${allowedToken} amount`}
                     className="tnum pr-24 text-[16px] font-medium"
                   />
-                  <span className={cx('absolute right-3.5 top-1/2 -translate-y-1/2', AMOUNT_HINT)}>MockUSDC</span>
+                  <span className={cx('absolute right-3.5 top-1/2 -translate-y-1/2', AMOUNT_HINT)}>{allowedToken}</span>
                 </div>
               </div>
               <Button
@@ -483,68 +432,30 @@ export function BloxchainDashboard() {
                 className="w-full"
                 onClick={() => void runRejectProof('rogue-target')}
                 disabled={busyAction !== null}
-                busy={busyAction === 'reject:rogue-target'}
+                busy={busyAction === 'reject:rogue-target:'}
                 icon={<ShieldAlert className="h-4 w-4" />}
               >
-                {busyAction === 'reject:rogue-target' ? 'Broadcasting Rogue Target…' : 'Trigger rogue target (MockDAI)'}
+                {busyAction === 'reject:rogue-target:' ? 'Broadcasting Rogue Target…' : 'Trigger rogue target (MockDAI)'}
               </Button>
-              <Button
-                variant="secondary"
-                className="w-full"
-                onClick={() => void runRejectProof('unauthorized-caller')}
-                disabled={busyAction !== null}
-                busy={busyAction === 'reject:unauthorized-caller'}
-                icon={<KeyRound className="h-4 w-4" />}
-              >
-                <span className="min-w-0 break-words">
-                  {busyAction === 'reject:unauthorized-caller'
-                    ? 'Broadcasting Unauthorized…'
-                    : `Trigger unauthorized (${state.actors.contrarian.ensName})`}
-                </span>
-              </Button>
+              {ROGUE_CALLERS.map((caller) => (
+                <Button
+                  key={caller}
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => void runRejectProof('unauthorized-caller', caller)}
+                  disabled={busyAction !== null}
+                  busy={busyAction === `reject:unauthorized-caller:${caller}`}
+                  icon={<KeyRound className="h-4 w-4" />}
+                >
+                  <span className="min-w-0 break-words">
+                    {busyAction === `reject:unauthorized-caller:${caller}`
+                      ? 'Broadcasting Unauthorized…'
+                      : `Trigger unauthorized (${state.actors[caller].ensName})`}
+                  </span>
+                </Button>
+              ))}
             </ActionCard>
 
-            {/* Card 3: Timelock Hold */}
-            <ActionCard
-              index={2}
-              step="03"
-              tone="hold"
-              icon={<Clock className="h-[18px] w-[18px]" />}
-              title="Review-before-settle hold"
-              outcome="Expected: queued for 24h review"
-              description={
-                <>
-                  <Code>{state.actors.macro.ensName}</Code> submits a trade into <Code>executeWithTimeLock</Code>,
-                  holding funds for 86,400s until risk approval or cancellation.
-                </>
-              }
-            >
-              <div>
-                <FieldLabel htmlFor="blox-hold-amount">Amount</FieldLabel>
-                <div className="relative">
-                  <TextInput
-                    id="blox-hold-amount"
-                    type="text"
-                    inputMode="decimal"
-                    value={holdAmountUsdc}
-                    onChange={(e) => setHoldAmountUsdc(e.target.value)}
-                    aria-label="Timelock hold MockUSDC amount"
-                    className="tnum pr-24 text-[16px] font-medium"
-                  />
-                  <span className={cx('absolute right-3.5 top-1/2 -translate-y-1/2', AMOUNT_HINT)}>MockUSDC</span>
-                </div>
-              </div>
-              <Button
-                variant="hold"
-                className="w-full"
-                onClick={() => void runHoldSubmit()}
-                disabled={busyAction !== null || !state.readiness?.open}
-                busy={busyAction === 'hold'}
-                icon={<Clock className="h-4 w-4" />}
-              >
-                {busyAction === 'hold' ? 'Submitting Timelock Hold…' : 'Submit sensitive trade for review'}
-              </Button>
-            </ActionCard>
           </div>
         </section>
       )}
@@ -553,94 +464,13 @@ export function BloxchainDashboard() {
       {state && state.configured && (
         <div className="grid gap-5 lg:grid-cols-[1.45fr_1fr]">
           <Reveal>
-            <Card className="h-full p-6 sm:p-7">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-fg">
-                  Timelock review queue{' '}
-                  <span className="tnum text-fg-3">({state.pendingTransactions.length})</span>
-                </h3>
-                <span className="text-[13.5px] text-fg-3">
-                  Risk officer ({state.actors.risk.ensName}) holds veto power
-                </span>
-              </div>
-
-              {state.pendingTransactions.length === 0 ? (
-                <div className="mt-8 flex flex-col items-center py-8 text-center">
-                  <span className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.04] ring-1 ring-inset ring-white/[0.08]">
-                    <Clock className="h-5 w-5 text-fg-3" />
-                  </span>
-                  <p className="mt-4 max-w-sm text-[14.5px] leading-relaxed text-fg-2">
-                    No trades currently held in timelock. Submit a sensitive trade above to inspect a live{' '}
-                    <Code>TxStatus.PENDING</Code> record.
-                  </p>
-                </div>
-              ) : (
-                <ul className="mt-5 space-y-3">
-                  {state.pendingTransactions.map((tx) => {
-                    const releaseMs = Date.parse(tx.releaseAtIso);
-                    const remainingSec = Math.max(0, (releaseMs - now) / 1000);
-                    const elapsed = periodSec > 0 ? Math.min(periodSec, Math.max(0, periodSec - remainingSec)) : 0;
-                    return (
-                      <motion.li
-                        key={tx.txId}
-                        layout
-                        initial={{ opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="rounded-2xl bg-white/[0.025] p-4 ring-1 ring-inset ring-white/[0.05]"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="tnum font-mono text-[14.5px] text-fg-2">txId #{tx.txId}</span>
-                              <Pill tone="hold" dot pulse>
-                                {tx.statusName}
-                              </Pill>
-                            </div>
-                            {tx.decodedTransfer && (
-                              <div className="mt-2 text-[26px] font-semibold leading-none tracking-[-0.03em] text-fg">
-                                {tx.decodedTransfer.amountUsdc}{' '}
-                                <span className="text-[14.5px] font-medium tracking-normal text-fg-2">MockUSDC</span>
-                              </div>
-                            )}
-                            <div className="mt-2 text-[13.5px] text-fg-3">Requester: {tx.requesterEnsName}</div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-[13px] text-fg-3">Releases in</div>
-                            <div className="tnum mt-1 text-[20px] font-semibold tracking-[-0.02em] text-hold-text">
-                              {remainingSec > 0 ? formatDuration(remainingSec) : 'Ready'}
-                            </div>
-                            <div className="tnum mt-0.5 text-[12.5px] text-fg-3" title={tx.releaseAtIso}>
-                              {new Date(releaseMs).toLocaleString()}
-                            </div>
-                          </div>
-                        </div>
-                        {periodSec > 0 && (
-                          <Meter
-                            value={elapsed}
-                            max={periodSec}
-                            tone="hold"
-                            className="mt-4"
-                            label="Share of the review window elapsed"
-                          />
-                        )}
-                        <div className="mt-4 flex justify-end">
-                          <Button
-                            variant="down"
-                            size="sm"
-                            onClick={() => void runCancelHold(tx.txId)}
-                            disabled={busyAction !== null}
-                            busy={busyAction === `cancel:${tx.txId}`}
-                            icon={<XCircle className="h-3.5 w-3.5" />}
-                          >
-                            {busyAction === `cancel:${tx.txId}` ? 'Cancelling…' : 'Cancel held trade (risk veto)'}
-                          </Button>
-                        </div>
-                      </motion.li>
-                    );
-                  })}
-                </ul>
-              )}
-            </Card>
+            <PendingHoldsPanel
+              holds={state.pendingTransactions}
+              vaultSymbols={state.vaultBalances.map((b) => b.symbol)}
+              riskEnsName={state.actors.risk.ensName}
+              accountExplorerUrl={state.accountExplorerUrl}
+              onChanged={() => void loadState()}
+            />
           </Reveal>
 
           <Reveal delay={0.08}>
@@ -659,6 +489,7 @@ export function BloxchainDashboard() {
                     <tr className="text-left text-[13px] text-fg-3">
                       <th className="pb-2 font-medium">Tx</th>
                       <th className="pb-2 font-medium">Requester</th>
+                      <th className="pb-2 font-medium">Transfer</th>
                       <th className="pb-2 text-right font-medium">Status</th>
                     </tr>
                   </thead>
@@ -667,6 +498,9 @@ export function BloxchainDashboard() {
                       <tr key={`hist-${tx.txId}`} className="transition-colors hover:bg-white/[0.02]">
                         <td className="tnum py-2.5 font-mono text-fg-2">#{tx.txId}</td>
                         <td className="max-w-0 truncate py-2.5 text-fg">{tx.requesterEnsName}</td>
+                        <td className="tnum py-2.5 font-mono text-[13px] text-fg-2">
+                          {tx.decodedTransfer ? `${tx.decodedTransfer.amount} ${tx.decodedTransfer.tokenSymbol}` : '—'}
+                        </td>
                         <td className="py-2.5 text-right">
                           <Pill tone={txStatusTone(tx.statusName)}>{titleCase(tx.statusName)}</Pill>
                         </td>
@@ -723,19 +557,21 @@ export function BloxchainDashboard() {
                 ))}
               </ul>
 
-              {/* Isolated Contrarian Proof */}
-              <div className="mt-3 flex gap-3.5 rounded-2xl bg-down/[0.07] p-4 ring-1 ring-inset ring-down/20">
-                <Ban className="mt-0.5 h-4 w-4 shrink-0 text-down-text" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-[14.5px] font-medium text-fg">
-                      {state.contrarianStatus.ensName} <span className="text-down-text">(Isolated / Restricted)</span>
-                    </span>
-                    <Pill tone="down">{state.contrarianStatus.assignedRoleCount} roles</Pill>
+              {/* Zero-role fleet agents: any treasury call reverts NoPermission */}
+              {state.zeroRoleAgents.map((z) => (
+                <div key={z.id} className="mt-3 flex gap-3.5 rounded-2xl bg-down/[0.07] p-4 ring-1 ring-inset ring-down/20">
+                  <Ban className="mt-0.5 h-4 w-4 shrink-0 text-down-text" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[14.5px] font-medium text-fg">
+                        {z.ensName} <span className="text-down-text">(Isolated / Restricted)</span>
+                      </span>
+                      <Pill tone="down">{z.assignedRoleCount} roles</Pill>
+                    </div>
+                    <p className="mt-1 text-[14px] leading-relaxed text-fg-2">{z.note}</p>
                   </div>
-                  <p className="mt-1 text-[14px] leading-relaxed text-fg-2">{state.contrarianStatus.note}</p>
                 </div>
-              </div>
+              ))}
             </Card>
           </Reveal>
 
@@ -754,7 +590,9 @@ export function BloxchainDashboard() {
                     <span className="flex min-w-0 items-center gap-2.5">
                       <CheckCircle2 className="h-4 w-4 shrink-0 text-up-text" aria-label="allowed" />
                       <span className="min-w-0">
-                        <span className="block text-[14.5px] font-medium text-fg">MockUSDC</span>
+                        <span className="block text-[14.5px] font-medium text-fg">
+                          {state.vaultBalances.find((b) => b.address.toLowerCase() === target.toLowerCase())?.symbol ?? 'Vault token'}
+                        </span>
                         <span className="block truncate font-mono text-[12.5px] text-fg-3">{target}</span>
                       </span>
                     </span>

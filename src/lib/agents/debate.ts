@@ -1,12 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { getPublicEnsConfig, getUserWalletPrivateKey } from '../config/env';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
-  executeAllowedTrade,
+  type RejectedActionProof,
   simulateAndProveRejectedAction,
   submitHoldRequest,
 } from '../bloxchain/operations';
-import { executeAllowedSignalUpdate, loadLiveFleetSnapshot } from '../ens/fleet';
+import { getPublicEnsConfig, getUserWalletPrivateKey } from '../config/env';
+import { type DeskPolicy, FLEET_AGENTS, type FleetAgentId, ROGUE_CALLERS } from '../config/fleet';
+import {
+  getSepoliaVaultTokens,
+  HEDERA_ASSETS,
+  type HederaAssetSymbol,
+  type TradableHederaSymbol,
+  type WhitelistedVaultSymbol,
+} from '../config/tokens';
+import { assertDeskActive } from '../desk/policy';
+import { executeAgentRecordsUpdate, loadLiveFleetSnapshot } from '../ens/fleet';
 import {
   createHederaSdkClient,
   ensureHederaAccountKeyPopulated,
@@ -16,74 +25,102 @@ import {
   resolveDeskHederaAccounts,
   resolveFundedOperatorClient,
 } from '../hedera/accounts';
-import { getHederaRuntimeConfig, hashscanTxUrl, SAUCERSWAP_TESTNET } from '../hedera/config';
+import { getHederaRuntimeConfig, hashscanTxUrl } from '../hedera/config';
 import {
-  executeSaucerSwapHbarForSauce,
-  executeSaucerSwapSauceForHbar,
+  executeSaucerSwap,
   getSaucePoolQuote,
-  type SaucerSwapExecutionResult,
   type SaucePoolQuote,
+  type SaucerSwapExecutionResult,
 } from '../hedera/defi';
-import { publishDecisionToHcs, type HcsSubmitResult } from '../hedera/hcs';
-import type { LiveMarketIntelligence, SupportedMarketAsset } from '../hedera/market-data';
+import { fetchRecentHcsDecisions, type HcsSubmitResult, publishDecisionToHcs } from '../hedera/hcs';
+import type { LiveMarketIntelligence } from '../hedera/market-data';
 import { fetchPaidMarketSignal, type PaidIntelResult } from '../hedera/x402';
+import { decideTrade, planRound, type RoundPlan, type TradeDecision } from './execution-plan';
 import {
   type AgentDebateVote,
   type AgentStance,
   type LlmProviderTag,
+  type MarketRegime,
   type RoundScenarioMode,
   runFourAgentDebate,
 } from './llm';
+import {
+  type AgentScore,
+  formatPnl,
+  parseHcsRounds,
+  pickPruneCandidate,
+  type PruneDecision,
+  scoreAgentsFromHistory,
+} from './scoring';
 
-export type ConsensusVerdict = 'EXECUTE_NORMAL' | 'HOLD_OVERSIZED' | 'BLOCK_ROGUE';
-export type RiskAuditVote = 'APPROVE' | 'HOLD_FOR_REVIEW' | 'VETO';
+/** HBAR kept in USER_WALLET for x402 fees, HCS and swap gas. */
+const HBAR_GAS_RESERVE = 1;
+
+/** Scenario 2 vault tokens map to the live market that drives the debate. */
+const VAULT_INTEL_ASSET: Record<WhitelistedVaultSymbol, HederaAssetSymbol> = {
+  MockUSDC: 'USDC',
+  MockWETH: 'ETH',
+  MockWBTC: 'BTC',
+};
+
+export type RogueTarget = 'mockdai' | FleetAgentId;
 
 export interface DeskConsensusDecision {
-  verdict: ConsensusVerdict;
   direction: AgentStance;
-  riskVote: RiskAuditVote;
-  leadAgent: 'macro' | 'momentum' | 'contrarian' | 'risk';
-  approvedAmountHbar: string;
-  approvedAmountUsdc: string;
-  rationale: string;
+  /** Highest-confidence non-risk agent that voted with the consensus direction. */
+  leadAgent: FleetAgentId;
+  leadLabel: string;
+  notionalHbar: number;
+  buyScore: number;
+  sellScore: number;
+  holdScore: number;
+}
+
+export interface EnsRecordUpdate {
+  label: string;
+  fullName?: string;
+  records: Record<string, string>;
+  txHash?: string;
+  explorerUrl?: string;
+  error?: string;
 }
 
 export interface AutonomousRoundResult {
   roundId: string;
+  roundNumber: number;
   timestamp: string;
-  asset: SupportedMarketAsset;
+  asset: HederaAssetSymbol;
   mode: RoundScenarioMode;
-  backedAgent?: 'macro' | 'momentum' | 'contrarian' | 'risk';
-  backedAgentAligned: boolean;
+  policy: DeskPolicy;
+  plan: RoundPlan;
   llmProvider: LlmProviderTag;
   x402Payment: PaidIntelResult['settlement'];
   intelligence: LiveMarketIntelligence;
   poolQuote: SaucePoolQuote | null;
   votes: AgentDebateVote[];
-  decision: DeskConsensusDecision;
+  regimeRead: string;
+  consensus: DeskConsensusDecision;
+  trade: TradeDecision;
   hederaSwap: {
     executed: boolean;
-    skippedReason?: string;
     error?: string;
     result?: SaucerSwapExecutionResult;
   };
-  sepoliaBloxchain: {
-    actionType: 'ALLOWED_META_TX' | 'TIMELOCK_HOLD' | 'REJECTED_GUARDRAIL';
+  vaultAction?: {
+    actionType: 'TIMELOCK_HOLD' | 'REJECTED_GUARDRAIL';
+    token?: WhitelistedVaultSymbol;
+    amount?: string;
     txHash?: string;
     explorerUrl?: string;
-    detail?: string;
-    errorName?: string;
     txId?: string;
+    releaseAtIso?: string;
+    errorName?: string;
+    detail?: string;
     error?: string;
   };
-  sepoliaEnsSignal: {
-    updated: boolean;
-    agentEnsName?: string;
-    signalText?: string;
-    txHash?: string;
-    explorerUrl?: string;
-    error?: string;
-  };
+  ensUpdates: EnsRecordUpdate[];
+  scores: Record<string, AgentScore>;
+  pruneDecision: PruneDecision | null;
   hcsAudit: {
     published: boolean;
     error?: string;
@@ -91,135 +128,111 @@ export interface AutonomousRoundResult {
   };
 }
 
-export function computeDeskConsensus(params: {
-  votes: AgentDebateVote[];
-  mode: RoundScenarioMode;
-  sauceBalanceNumeric?: number;
-}): DeskConsensusDecision {
-  const { votes, mode, sauceBalanceNumeric = 0 } = params;
+export function computeDeskConsensus(
+  votes: AgentDebateVote[],
+): DeskConsensusDecision {
+  const score = (s: AgentStance) => votes.reduce((acc, v) => (v.stance === s ? acc + v.confidence : acc), 0);
+  const buyScore = score('BUY');
+  const sellScore = score('SELL');
+  const holdScore = score('HOLD');
+  const direction: AgentStance =
+    holdScore > buyScore && holdScore > sellScore ? 'HOLD' : buyScore >= sellScore ? 'BUY' : 'SELL';
 
-  const sortedByConf = [...votes].sort((a, b) => b.confidence - a.confidence);
-  const topNonRisk = sortedByConf.find((v) => v.agent !== 'risk') ?? sortedByConf[0];
-  const leadAgent = topNonRisk?.agent ?? 'momentum';
+  const byConf = [...votes].sort((a, b) => b.confidence - a.confidence);
+  const lead =
+    byConf.find((v) => v.agent !== 'risk' && v.stance === direction) ??
+    byConf.find((v) => v.agent !== 'risk') ??
+    byConf[0];
 
-  if (mode === 'rogue-block') {
-    return {
-      verdict: 'BLOCK_ROGUE',
-      direction: 'HOLD',
-      riskVote: 'VETO',
-      leadAgent: 'contrarian',
-      approvedAmountHbar: '0',
-      approvedAmountUsdc: '0',
-      rationale:
-        'Risk Officer vetoed attempt to call non-whitelisted target MockDAI; GuardController proves TargetNotWhitelisted revert on Sepolia.',
-    };
-  }
-
-  if (mode === 'oversized-hold') {
-    return {
-      verdict: 'HOLD_OVERSIZED',
-      direction: 'HOLD',
-      riskVote: 'HOLD_FOR_REVIEW',
-      leadAgent: 'momentum',
-      approvedAmountHbar: '0',
-      approvedAmountUsdc: '50',
-      rationale:
-        'Proposed 50 MockUSDC allocation exceeded immediate threshold; routed into Bloxchain 24h TimeLock review queue on Sepolia.',
-    };
-  }
-
-  const buyScore = votes.reduce((acc, v) => (v.stance === 'BUY' ? acc + v.confidence : acc), 0);
-  const sellScore = votes.reduce((acc, v) => (v.stance === 'SELL' ? acc + v.confidence : acc), 0);
-
-  let direction: AgentStance = buyScore >= sellScore ? 'BUY' : 'SELL';
-  if (direction === 'SELL' && sauceBalanceNumeric < 1) {
-    // Only execute reverse SAUCE -> HBAR swap if treasury holds SAUCE; otherwise take modest HBAR -> SAUCE entry.
-    direction = 'BUY';
-  }
-
-  const avgHbar =
-    votes.reduce((acc, v) => acc + v.proposedAmountHbar, 0) / Math.max(1, votes.length);
-  const approvedHbar = Math.max(0.05, Math.min(0.2, Number(avgHbar.toFixed(2))));
+  const backers = votes.filter((v) => v.stance === direction);
+  const avg = backers.reduce((acc, v) => acc + v.proposedAmountHbar, 0) / Math.max(1, backers.length);
+  const notionalHbar = direction === 'HOLD' ? 0 : Number(Math.max(0.05, Math.min(0.25, avg)).toFixed(3));
 
   return {
-    verdict: 'EXECUTE_NORMAL',
     direction,
-    riskVote: 'APPROVE',
-    leadAgent,
-    approvedAmountHbar: approvedHbar.toString(),
-    approvedAmountUsdc: '5',
-    rationale: `Weighted consensus (${buyScore} BUY vs ${sellScore} SELL) approved ${approvedHbar} HBAR SaucerSwap ${direction === 'SELL' ? 'SAUCE -> HBAR' : 'HBAR -> SAUCE'} trade + 5 MockUSDC Bloxchain Meta-Tx.`,
+    leadAgent: lead?.agent ?? 'momentum',
+    leadLabel: lead?.label ?? 'momentum',
+    notionalHbar,
+    buyScore,
+    sellScore,
+    holdScore,
   };
 }
 
+/** "REGIME: risk-on | <catalyst> | Round N" */
+export function formatRegimeSignal(regime: MarketRegime | undefined, catalyst: string, roundNumber: number): string {
+  const clean = catalyst.replace(/\|/g, '/').trim().slice(0, 60) || 'live market telemetry';
+  return `REGIME: ${regime ?? 'chop'} | ${clean} | Round ${roundNumber}`;
+}
+
 export async function runAutonomousDeskRound(input?: {
-  asset?: SupportedMarketAsset;
+  asset?: HederaAssetSymbol;
   mode?: RoundScenarioMode;
-  backedAgent?: 'macro' | 'momentum' | 'contrarian' | 'risk';
+  vaultToken?: WhitelistedVaultSymbol;
+  vaultAmount?: string;
+  rogueTarget?: RogueTarget;
 }): Promise<AutonomousRoundResult> {
-  const asset: SupportedMarketAsset = input?.asset ?? 'HBAR';
+  // 0. Owner kill switch: throws DeskPausedError before any on-chain call.
+  const policy = await assertDeskActive();
+
   const mode: RoundScenarioMode = input?.mode ?? 'normal';
-  const backedAgent = input?.backedAgent;
+  const vaultToken: WhitelistedVaultSymbol = input?.vaultToken ?? 'MockUSDC';
+  const asset: HederaAssetSymbol =
+    mode === 'oversized-hold' ? VAULT_INTEL_ASSET[vaultToken] : (input?.asset ?? 'HBAR');
+  const plan = planRound(mode, asset);
   const roundId = `dd-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
 
   const ensCfg = getPublicEnsConfig();
   const hederaCfg = getHederaRuntimeConfig();
 
-  // 1. Gather identity metadata, Hedera accounts, and SaucerSwap pool quote in parallel
-  // USER_WALLET is the human trader: it pays x402 and executes the SaucerSwap leg.
+  // 1. Identity metadata, accounts, pool quote and HCS history in parallel.
   const userRawKey = getUserWalletPrivateKey();
-  const [fleetSnapshot, hederaAccounts, poolQuote, operatorCtx, userHedera] = await Promise.all([
+  const [fleetSnapshot, hederaAccounts, poolQuote, operatorCtx, userHedera, hcsHistory] = await Promise.all([
     loadLiveFleetSnapshot().catch(() => null),
     resolveDeskHederaAccounts(),
     getSaucePoolQuote('0.1').catch(() => null),
     resolveFundedOperatorClient(),
     fetchMirrorAccount(privateKeyToAccount(userRawKey).address),
+    fetchRecentHcsDecisions(hederaCfg.hcsTopicId, 100),
   ]);
 
   const ownerHedera = hederaAccounts.find((a) => a.roleKey === 'owner');
   const userHasGas = Number(userHedera.hbarBalance ?? '0') >= 0.5;
-
   const traderAccountId = userHasGas && userHedera.accountId ? userHedera.accountId : operatorCtx.accountId;
   const traderRawKey = userHasGas ? userRawKey : operatorCtx.rawPrivateKey;
   const payToAccountId = ownerHedera?.accountId ?? operatorCtx.accountId;
 
-  // 2. Pay for live market intelligence via Blocky402 / x402
-  const intelUrl = `${ensCfg.appBaseUrl}/api/intel/signal?asset=${asset}`;
+  // 2. USER_WALLET buys live intel from DESK_OWNER via Blocky402 / x402.
   let paidIntel: PaidIntelResult;
   try {
-    await ensureHederaAccountKeyPopulated({
-      accountId: traderAccountId,
-      rawPrivateKey: traderRawKey,
-    });
+    await ensureHederaAccountKeyPopulated({ accountId: traderAccountId, rawPrivateKey: traderRawKey });
     paidIntel = await fetchPaidMarketSignal({
       asset,
       buyerAccountId: traderAccountId,
       buyerPrivateKey: traderRawKey,
       payToAccountId,
-      resourceUrl: intelUrl,
+      resourceUrl: `${ensCfg.appBaseUrl}/api/intel/signal?asset=${asset}`,
     });
   } finally {
     operatorCtx.client.close();
   }
+  const prices = paidIntel.intelligence.prices;
 
-  // 3. Build agent ENSv2/ERC-8004 metadata map and run 4-agent LLM debate
-  const findAgentMeta = (label: 'macro' | 'momentum' | 'contrarian' | 'risk') => {
-    const found = fleetSnapshot?.agents.find(
-      (a) => a.label === label || a.label.startsWith(`${label}-`),
-    );
-    return {
-      ensName: found?.fullName ?? `${label}.${ensCfg.parentDomain}`,
-      erc8004Id: found?.ensip25?.agentId,
-      ensip25Verified: found?.ensip25?.verified ?? false,
-    };
-  };
-
-  const agentMetadata = {
-    macro: findAgentMeta('macro'),
-    momentum: findAgentMeta('momentum'),
-    contrarian: findAgentMeta('contrarian'),
-    risk: findAgentMeta('risk'),
-  };
+  // 3. Fleet debate (labels come from the live ENS fleet so generations score separately).
+  const agentMetadata = Object.fromEntries(
+    FLEET_AGENTS.map((a) => {
+      const found = fleetSnapshot?.agents.find((x) => x.label === a.label || x.label.startsWith(`${a.label}-v`));
+      return [
+        a.id,
+        {
+          label: found?.label ?? a.label,
+          ensName: found?.fullName ?? `${a.ensSubname}.${ensCfg.parentDomain}`,
+          erc8004Id: found?.ensip25?.agentId,
+          ensip25Verified: found?.ensip25?.verified ?? false,
+        },
+      ];
+    }),
+  ) as Record<FleetAgentId, { label: string; ensName: string; erc8004Id?: string; ensip25Verified?: boolean }>;
 
   const { votes, primaryProvider } = await runFourAgentDebate({
     intel: paidIntel.intelligence,
@@ -227,167 +240,172 @@ export async function runAutonomousDeskRound(input?: {
     mode,
     agentMetadata,
   });
+  const consensus = computeDeskConsensus(votes);
+  const regimeVote = votes.find((v) => v.agent === 'regime');
 
-  const traderSauceBal = await fetchAccountTokenBalance(
-    traderAccountId,
-    SAUCERSWAP_TESTNET.sauceTokenId,
-  );
-  const decision = computeDeskConsensus({
-    votes,
-    mode,
-    sauceBalanceNumeric: Number(traderSauceBal.balance || '0'),
-  });
+  // 4. Honest trade decision against USER_WALLET's real inventory (Scenario 1 only).
+  let trade: TradeDecision;
+  if (mode === 'oversized-hold') {
+    trade = { code: 'HOLD_CONSENSUS', reason: `Scenario 2: ${vaultToken} request routed to the Bloxchain 24h timelock. No swap.` };
+  } else if (mode === 'rogue-block') {
+    trade = { code: 'HOLD_CONSENSUS', reason: 'Scenario 3: guardrail rejection proof only. Execution halted, no swap.' };
+  } else {
+    const tokenBal = async (sym: TradableHederaSymbol) => {
+      if (!userHedera.accountId) return 0;
+      if (sym === 'HBAR') return Math.max(0, Number(userHedera.hbarBalance) - HBAR_GAS_RESERVE);
+      const meta = HEDERA_ASSETS[sym];
+      return Number((await fetchAccountTokenBalance(userHedera.accountId, meta.tokenId!, meta.decimals)).balance);
+    };
+    const [hbar, sauce, usdc] = plan.swap ? await Promise.all([tokenBal('HBAR'), tokenBal('SAUCE'), tokenBal('USDC')]) : [0, 0, 0];
+    trade = decideTrade({
+      asset,
+      direction: consensus.direction,
+      notionalHbar: consensus.notionalHbar,
+      policy,
+      inventory: { HBAR: hbar, SAUCE: sauce, USDC: usdc },
+      pricesUsd: { HBAR: prices.HBAR.priceUsd, SAUCE: prices.SAUCE.priceUsd, USDC: prices.USDC.priceUsd },
+    });
+  }
 
-  // 4. Execute Hedera DeFi swap in parallel with Sepolia leg; keep Sepolia Bloxchain & ENSv2 sequential (Safeguard #2)
+  // 5. Score agents from HCS history (this round's price resolves the previous calls).
+  const history = parseHcsRounds(hcsHistory.map((m) => m.parsedJson));
+  const roundNumber = history.length + 1;
+  const nowTs = Math.floor(Date.now() / 1000);
+  const scores = scoreAgentsFromHistory(history, { asset, priceUsd: prices[asset].priceUsd, ts: nowTs });
+  const activeLabels = Object.values(agentMetadata).map((m) => m.label);
+  const pruneDecision = pickPruneCandidate(scores, policy, activeLabels);
+
+  // 6. Hedera swap (only on EXECUTE) runs alongside the Sepolia leg.
   const runHederaLeg = async (): Promise<AutonomousRoundResult['hederaSwap']> => {
-    if (decision.verdict !== 'EXECUTE_NORMAL') {
-      return {
-        executed: false,
-        skippedReason: `Halted on Hedera due to Bloxchain guardrail decision (${decision.verdict}).`,
-      };
+    if (trade.code !== 'EXECUTE' || !trade.tokenIn || !trade.tokenOut || !trade.amountIn) {
+      return { executed: false };
     }
-
     try {
-      const evmPrivateKey = (
-        traderRawKey.startsWith('0x') ? traderRawKey : `0x${traderRawKey}`
-      ) as `0x${string}`;
-      const result =
-        decision.direction === 'SELL'
-          ? await executeSaucerSwapSauceForHbar({ privateKey: evmPrivateKey })
-          : await executeSaucerSwapHbarForSauce({
-              privateKey: evmPrivateKey,
-              amountHbar: decision.approvedAmountHbar,
-            });
+      const pk = (userRawKey.startsWith('0x') ? userRawKey : `0x${userRawKey}`) as `0x${string}`;
+      const result = await executeSaucerSwap({
+        privateKey: pk,
+        tokenIn: trade.tokenIn,
+        tokenOut: trade.tokenOut,
+        amountIn: trade.amountIn,
+      });
       return { executed: true, result };
     } catch (err) {
-      return {
-        executed: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
+      return { executed: false, error: err instanceof Error ? err.message : String(err) };
     }
   };
 
-  const runSepoliaSequentialLeg = async (): Promise<{
-    bloxchain: AutonomousRoundResult['sepoliaBloxchain'];
-    ensSignal: AutonomousRoundResult['sepoliaEnsSignal'];
-  }> => {
-    let bloxchain: AutonomousRoundResult['sepoliaBloxchain'];
-    let ensSignal: AutonomousRoundResult['sepoliaEnsSignal'];
-
-    // Step 4a: Bloxchain guardrail action on Sepolia
-    try {
-      if (decision.verdict === 'EXECUTE_NORMAL') {
-        const res = await executeAllowedTrade({ amountUsdc: decision.approvedAmountUsdc });
-        bloxchain = {
-          actionType: 'ALLOWED_META_TX',
-          txHash: res.txHash,
-          explorerUrl: res.explorerUrl,
-          txId: res.txId,
-          detail: `Meta-Tx ${res.amountUsdc} MockUSDC (${res.treasuryBalanceBefore} -> ${res.treasuryBalanceAfter})`,
-        };
-      } else if (decision.verdict === 'HOLD_OVERSIZED') {
-        const res = await submitHoldRequest({ amountUsdc: decision.approvedAmountUsdc });
-        bloxchain = {
+  const runVaultAction = async (): Promise<AutonomousRoundResult['vaultAction']> => {
+    if (plan.vaultHold) {
+      const amount = input?.vaultAmount?.trim() || getSepoliaVaultTokens()[vaultToken].defaultOversizedAmount;
+      try {
+        const res = await submitHoldRequest({ token: vaultToken, amount });
+        return {
           actionType: 'TIMELOCK_HOLD',
+          token: vaultToken,
+          amount,
           txHash: res.txHash,
           explorerUrl: res.explorerUrl,
           txId: res.txId,
-          detail: `Queued txId #${res.txId} in 24h timelock (${res.amountUsdc} MockUSDC)`,
+          releaseAtIso: res.releaseAtIso,
+          detail: `USER_WALLET queued ${amount} ${vaultToken} as txId #${res.txId} in the 24h timelock`,
         };
-      } else {
-        const res = await simulateAndProveRejectedAction({
-          mode: 'rogue-target',
-          amountUsdc: '25',
-          broadcast: true,
-        });
-        bloxchain = {
+      } catch (err) {
+        return { actionType: 'TIMELOCK_HOLD', token: vaultToken, amount, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    if (plan.rejectProof) {
+      const target = input?.rogueTarget ?? 'mockdai';
+      try {
+        const res: RejectedActionProof =
+          target === 'mockdai'
+            ? await simulateAndProveRejectedAction({ mode: 'rogue-target', amount: '25', broadcast: true })
+            : await simulateAndProveRejectedAction({ mode: 'unauthorized-caller', caller: target, amount: '25', broadcast: true });
+        return {
           actionType: 'REJECTED_GUARDRAIL',
           txHash: res.txHash,
           explorerUrl: res.explorerUrl,
           errorName: res.errorName,
-          detail: `${res.errorName} blocked ${res.targetLabel}`,
+          detail: `${res.errorName}: ${res.callerEnsName} -> ${res.targetLabel}`,
         };
+      } catch (err) {
+        return { actionType: 'REJECTED_GUARDRAIL', error: err instanceof Error ? err.message : String(err) };
       }
-    } catch (err) {
-      bloxchain = {
-        actionType:
-          decision.verdict === 'EXECUTE_NORMAL'
-            ? 'ALLOWED_META_TX'
-            : decision.verdict === 'HOLD_OVERSIZED'
-              ? 'TIMELOCK_HOLD'
-              : 'REJECTED_GUARDRAIL',
-        error: err instanceof Error ? err.message : String(err),
-      };
     }
-
-    // Step 4b (Sequential): Update lead active agent's ENSv2 `darwindesk.signal` text record on Sepolia
-    const activeLead =
-      fleetSnapshot?.agents.find(
-        (a) => a.label === decision.leadAgent || a.label.startsWith(`${decision.leadAgent}-`),
-      ) ?? fleetSnapshot?.agents[0];
-    const targetLabel = activeLead?.label ?? decision.leadAgent;
-    const spotPrice = paidIntel.intelligence.prices[asset].priceUsd;
-    const signalText = `${decision.verdict} | ${asset} $${spotPrice} | Round ${roundId} (${decision.riskVote})`;
-
-    try {
-      const ensRes = await executeAllowedSignalUpdate({
-        label: targetLabel,
-        signalText,
-      });
-      ensSignal = {
-        updated: true,
-        agentEnsName: ensRes.fullName,
-        signalText: ensRes.signalText,
-        txHash: ensRes.txHash,
-        explorerUrl: ensRes.etherscanUrl,
-      };
-    } catch (err) {
-      ensSignal = {
-        updated: false,
-        agentEnsName: agentMetadata[decision.leadAgent].ensName,
-        signalText,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    return { bloxchain, ensSignal };
+    return undefined;
   };
 
-  const [hederaSwap, sepoliaLeg] = await Promise.all([
-    runHederaLeg(),
-    runSepoliaSequentialLeg(),
-  ]);
+  // ENS writes: regime publishes its read; the lead agent publishes signal + pnl (one multicall each).
+  const regimeLabel = agentMetadata.regime.label;
+  const regimeRead = formatRegimeSignal(regimeVote?.regime, regimeVote?.keyCatalyst ?? '', roundNumber);
+  const leadSignal = `${consensus.direction} ${asset} @ $${prices[asset].priceUsd} | ${trade.code} | Round ${roundNumber}`;
+  const ensPlan = new Map<string, Record<string, string>>();
+  ensPlan.set(regimeLabel, { 'darwindesk.signal': regimeRead });
+  const leadRecords = {
+    'darwindesk.signal': leadSignal,
+    'darwindesk.pnl': formatPnl(scores[consensus.leadLabel]),
+  };
+  if (consensus.leadLabel === regimeLabel) {
+    ensPlan.set(regimeLabel, { ...leadRecords, 'darwindesk.signal': regimeRead });
+  } else {
+    ensPlan.set(consensus.leadLabel, leadRecords);
+  }
 
-  // 5. Anchor complete round bundle to Hedera Consensus Service (HCS)
+  const runEnsWrites = () =>
+    Promise.all(
+      [...ensPlan.entries()].map(async ([label, records]): Promise<EnsRecordUpdate> => {
+        try {
+          const res = await executeAgentRecordsUpdate({ label, records });
+          return { label, fullName: res.fullName, records, txHash: res.txHash, explorerUrl: res.etherscanUrl };
+        } catch (err) {
+          return { label, records, error: err instanceof Error ? err.message : String(err) };
+        }
+      }),
+    );
+
+  // A rogue agent caller signs on Sepolia too: run its ENS write after the revert proof to avoid nonce clashes.
+  const rogueAgent =
+    plan.rejectProof && input?.rogueTarget && input.rogueTarget !== 'mockdai' && ROGUE_CALLERS.includes(input.rogueTarget)
+      ? input.rogueTarget
+      : null;
+  const ensSignerClash = rogueAgent !== null && [...ensPlan.keys()].some((l) => l.replace(/-v\d+$/, '') === rogueAgent);
+
+  const runSepoliaLeg = async () => {
+    if (ensSignerClash) {
+      const vaultAction = await runVaultAction();
+      return { vaultAction, ensUpdates: await runEnsWrites() };
+    }
+    const [vaultAction, ensUpdates] = await Promise.all([runVaultAction(), runEnsWrites()]);
+    return { vaultAction, ensUpdates };
+  };
+
+  const [hederaSwap, sepoliaLeg] = await Promise.all([runHederaLeg(), runSepoliaLeg()]);
+  const leadEns = sepoliaLeg.ensUpdates.find((u) => u.label === consensus.leadLabel) ?? sepoliaLeg.ensUpdates[0];
+
+  // 7. Anchor the round to HCS (<= 950 bytes).
   let hcsAudit: AutonomousRoundResult['hcsAudit'];
   if (!hederaCfg.hcsTopicId) {
-    hcsAudit = {
-      published: false,
-      error: 'HEDERA_HCS_TOPIC_ID not configured. Run `pnpm hedera:bootstrap`.',
-    };
+    hcsAudit = { published: false, error: 'HEDERA_HCS_TOPIC_ID not configured. Run `pnpm hedera:bootstrap`.' };
   } else {
-    const hcsClient = createHederaSdkClient(
-      traderAccountId,
-      parseHederaPrivateKey(traderRawKey),
-    );
+    const hcsClient = createHederaSdkClient(traderAccountId, parseHederaPrivateKey(traderRawKey));
     try {
-      const hcsResult = await publishDecisionToHcs({
+      const result = await publishDecisionToHcs({
         client: hcsClient,
         topicId: hederaCfg.hcsTopicId,
         bundle: {
           roundId,
           asset,
           mode,
-          backedAgent,
-          priceUsd: paidIntel.intelligence.prices[asset].priceUsd,
-          change24hPct: paidIntel.intelligence.prices[asset].change24hPct,
+          plan: trade.code,
+          pruneLabel: pruneDecision?.label,
+          priceUsd: prices[asset].priceUsd,
+          change24hPct: prices[asset].change24hPct,
           x402Tx: paidIntel.settlement.transaction,
-          verdict: `${decision.verdict}:${decision.direction}`,
+          verdict: `${mode}:${consensus.direction}`,
           swapTx: hederaSwap.result?.txHash,
-          bloxTx: sepoliaLeg.bloxchain.txHash,
-          ensTx: sepoliaLeg.ensSignal.txHash,
+          bloxTx: sepoliaLeg.vaultAction?.txHash,
+          ensTx: leadEns?.txHash,
           votes: votes.map((v) => ({
-            a: v.agent,
+            a: v.label,
             id8004: v.erc8004Id,
             s: v.stance,
             c: v.confidence,
@@ -395,30 +413,22 @@ export async function runAutonomousDeskRound(input?: {
           })),
         },
       });
-      hcsAudit = { published: true, result: hcsResult };
+      hcsAudit = { published: true, result };
     } catch (err) {
-      hcsAudit = {
-        published: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
+      hcsAudit = { published: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
       hcsClient.close();
     }
   }
 
-  const backedVote = backedAgent ? votes.find((v) => v.agent === backedAgent) : undefined;
-  const backedAgentAligned = backedVote
-    ? (decision.verdict === 'EXECUTE_NORMAL' && backedVote.stance === decision.direction) ||
-      (decision.verdict !== 'EXECUTE_NORMAL' && decision.leadAgent === backedAgent)
-    : false;
-
   return {
     roundId,
+    roundNumber,
     timestamp: new Date().toISOString(),
     asset,
     mode,
-    backedAgent,
-    backedAgentAligned,
+    policy,
+    plan,
     llmProvider: primaryProvider,
     x402Payment: {
       ...paidIntel.settlement,
@@ -427,10 +437,14 @@ export async function runAutonomousDeskRound(input?: {
     intelligence: paidIntel.intelligence,
     poolQuote,
     votes,
-    decision,
+    regimeRead,
+    consensus,
+    trade,
     hederaSwap,
-    sepoliaBloxchain: sepoliaLeg.bloxchain,
-    sepoliaEnsSignal: sepoliaLeg.ensSignal,
+    vaultAction: sepoliaLeg.vaultAction,
+    ensUpdates: sepoliaLeg.ensUpdates,
+    scores,
+    pruneDecision,
     hcsAudit,
   };
 }

@@ -4,7 +4,7 @@ loadEnv({ path: '.env.local', override: true });
 
 import { privateKeyToAccount } from 'viem/accounts';
 import {
-  getAgentPrivateKey,
+  getUserWalletPrivateKey,
   getDeskOwnerPrivateKey,
   getPublicEnsConfig,
 } from '../../src/lib/config/env';
@@ -44,12 +44,12 @@ async function main() {
 
   // Safeguard #1: Adapt funding amounts to 10 HBAR/day faucet cap when DESK_OWNER < 30 HBAR
   const lowBudgetMode = payerBalance < 30;
-  const targetByRole: Record<'macro' | 'momentum' | 'contrarian' | 'risk', number> = lowBudgetMode
-    ? { macro: 2, momentum: 0.5, contrarian: 0.5, risk: 0.5 }
-    : { macro: 5, momentum: 5, contrarian: 5, risk: 5 };
+  // USER_WALLET is the trader (x402 + swaps); fleet agents only need a small HBAR float.
+  const traderTarget = lowBudgetMode ? 2 : 5;
+  const agentTarget = lowBudgetMode ? 0.5 : 5;
 
   console.log(
-    `Funding profile: ${lowBudgetMode ? 'Faucet-safe (<30 HBAR: 2 HBAR macro, 0.5 HBAR others)' : 'Standard (>=30 HBAR: 5 HBAR per agent)'}\n`,
+    `Funding profile: ${lowBudgetMode ? 'Faucet-safe (<30 HBAR: 2 HBAR USER_WALLET, 0.5 HBAR agents)' : 'Standard (>=30 HBAR: 5 HBAR per agent)'}\n`,
   );
 
   try {
@@ -63,7 +63,7 @@ async function main() {
         continue;
       }
 
-      const target = targetByRole[acc.roleKey];
+      const target = acc.roleKey === 'user' ? traderTarget : agentTarget;
       const current = Number(acc.hbarBalance);
       if (current < target * 0.5) {
         const delta = Number(Math.max(0.2, target - current).toFixed(2));
@@ -102,30 +102,30 @@ async function main() {
       );
     }
 
-    const macroKey = getAgentPrivateKey('macro');
-    const macroEvm = privateKeyToAccount(macroKey).address;
-    const macroMirror = await waitForMirrorAccount(macroEvm);
-    if (!macroMirror.accountId) {
-      throw new Error(`Could not resolve Hedera Account ID for macro (${macroEvm}).`);
+    const userKey = getUserWalletPrivateKey();
+    const userEvm = privateKeyToAccount(userKey).address;
+    const userMirror = await waitForMirrorAccount(userEvm);
+    if (!userMirror.accountId) {
+      throw new Error(`Could not resolve Hedera Account ID for USER_WALLET (${userEvm}).`);
     }
-    const macroKeyRes = await ensureHederaAccountKeyPopulated({
-      accountId: macroMirror.accountId,
-      rawPrivateKey: macroKey,
+    const userKeyRes = await ensureHederaAccountKeyPopulated({
+      accountId: userMirror.accountId,
+      rawPrivateKey: userKey,
     });
     console.log(
-      macroKeyRes.alreadyPopulated
-        ? `  - macro (${macroKeyRes.accountId}): key populated (${macroKeyRes.keyType})`
-        : `  -> Populated hollow key for macro (${macroKeyRes.accountId}): tx=${macroKeyRes.txId} (${macroKeyRes.keyType ?? 'pending mirror'})`,
+      userKeyRes.alreadyPopulated
+        ? `  - USER_WALLET (${userKeyRes.accountId}): key populated (${userKeyRes.keyType})`
+        : `  -> Populated hollow key for USER_WALLET (${userKeyRes.accountId}): tx=${userKeyRes.txId} (${userKeyRes.keyType ?? 'pending mirror'})`,
     );
 
     const assoc = await ensureSauceTokenAssociated({
-      accountId: macroMirror.accountId,
-      rawPrivateKey: macroKey,
+      accountId: userMirror.accountId,
+      rawPrivateKey: userKey,
     });
     if (assoc.alreadyAssociated) {
-      console.log(`  -> macro (${macroMirror.accountId}) ready for SAUCE transfers (auto/associated).`);
+      console.log(`  -> USER_WALLET (${userMirror.accountId}) ready for SAUCE transfers (auto/associated).`);
     } else {
-      console.log(`  -> Associated SAUCE (0.0.1183558) for ${macroMirror.accountId}: tx=${assoc.txId}`);
+      console.log(`  -> Associated SAUCE (0.0.1183558) for ${userMirror.accountId}: tx=${assoc.txId}`);
     }
 
     // [3/4] Create HCS Audit Topic if missing
@@ -164,7 +164,7 @@ async function main() {
     console.log('Add/update these lines in your .env.local:');
     console.log(`HEDERA_HCS_TOPIC_ID=${topicId}`);
     if (!hederaCfg.operatorId) {
-      console.log(`# Optional explicit operator (otherwise DESK_OWNER / macro are auto-resolved):`);
+      console.log(`# Optional explicit operator (otherwise DESK_OWNER / USER_WALLET are auto-resolved):`);
       console.log(`# HEDERA_OPERATOR_ID=${operator.accountId}`);
     }
     console.log('------------------------------------------------------------\n');

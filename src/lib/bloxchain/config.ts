@@ -1,4 +1,5 @@
 import officialDeployedAddresses from '@bloxchain/contracts/official-deployed-addresses.json';
+import { FLEET_AGENTS, type FleetAgentId } from '../config/fleet';
 import {
   assertNetworkIsOfficial,
   basicFactorySendGasLimit,
@@ -44,22 +45,17 @@ export interface OfficialSepoliaBloxchainConfig {
 }
 
 export interface DeskActorIdentity {
-  roleKey: 'owner' | 'user' | 'macro' | 'momentum' | 'risk' | 'contrarian';
+  roleKey: 'owner' | 'user' | FleetAgentId;
   ensName: string;
   address: Address;
 }
 
-export interface DeskBloxchainActors {
+export type DeskBloxchainActors = {
   parentDomain: string;
   owner: DeskActorIdentity;
   /** Human trader wallet: the only DESK_REQUESTER. */
   user: DeskActorIdentity;
-  /** Retired agent; kept until the UI refactor removes it. */
-  macro: DeskActorIdentity;
-  momentum: DeskActorIdentity;
-  risk: DeskActorIdentity;
-  contrarian: DeskActorIdentity;
-}
+} & Record<FleetAgentId, DeskActorIdentity>;
 
 export function getOfficialSepoliaBloxchainConfig(): OfficialSepoliaBloxchainConfig {
   const catalog = officialDeployedAddresses as unknown as OfficialAddressesFile;
@@ -108,44 +104,29 @@ export function getBloxchainRoleCatalog() {
 
 export function resolveDeskBloxchainActors(): DeskBloxchainActors {
   const { parentDomain } = getPublicEnsConfig();
-  const ownerAccount = privateKeyToAccount(getDeskOwnerPrivateKey());
-  const userAccount = privateKeyToAccount(getUserWalletPrivateKey());
-  const macroAccount = privateKeyToAccount(getAgentPrivateKey('macro'));
-  const momentumAccount = privateKeyToAccount(getAgentPrivateKey('momentum'));
-  const riskAccount = privateKeyToAccount(getAgentPrivateKey('risk'));
-  const contrarianAccount = privateKeyToAccount(getAgentPrivateKey('contrarian'));
+  const agents = Object.fromEntries(
+    FLEET_AGENTS.map((a) => [
+      a.id,
+      {
+        roleKey: a.id,
+        ensName: `${a.ensSubname}.${parentDomain}`,
+        address: privateKeyToAccount(getAgentPrivateKey(a.label)).address,
+      },
+    ]),
+  ) as Record<FleetAgentId, DeskActorIdentity>;
 
   return {
     parentDomain,
     owner: {
       roleKey: 'owner',
       ensName: parentDomain,
-      address: ownerAccount.address,
+      address: privateKeyToAccount(getDeskOwnerPrivateKey()).address,
     },
     user: {
       roleKey: 'user',
       ensName: 'USER_WALLET',
-      address: userAccount.address,
+      address: privateKeyToAccount(getUserWalletPrivateKey()).address,
     },
-    macro: {
-      roleKey: 'macro',
-      ensName: `macro.${parentDomain}`,
-      address: macroAccount.address,
-    },
-    momentum: {
-      roleKey: 'momentum',
-      ensName: `momentum.${parentDomain}`,
-      address: momentumAccount.address,
-    },
-    risk: {
-      roleKey: 'risk',
-      ensName: `risk.${parentDomain}`,
-      address: riskAccount.address,
-    },
-    contrarian: {
-      roleKey: 'contrarian',
-      ensName: `contrarian.${parentDomain}`,
-      address: contrarianAccount.address,
-    },
+    ...agents,
   };
 }

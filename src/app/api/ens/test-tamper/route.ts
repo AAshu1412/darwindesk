@@ -12,7 +12,7 @@ export async function POST(req: Request) {
       key?: string;
       value?: string;
     };
-    const attackerLabel = body.attackerLabel?.trim().toLowerCase() || 'macro';
+    const attackerLabel = body.attackerLabel?.trim().toLowerCase() || 'regime';
     const targetLabel = body.targetLabel?.trim().toLowerCase() || 'contrarian';
 
     const result = await simulateTamperAttack({

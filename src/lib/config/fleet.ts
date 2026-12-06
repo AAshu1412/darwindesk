@@ -79,16 +79,35 @@ export const FLEET_ACTORS = {
   },
 } as const;
 
-export const DEFAULT_OWNER_POLICY = {
-  maxInstantTradeHbar: 0.2,
-  oversizedHoldThreshold: 50,
+export interface DeskPolicy {
+  /** Emergency kill switch: every round returns 423 Locked while true. */
+  paused: boolean;
+  /** Owner cap for instant SaucerSwap trades (HBAR notional); larger consensus escalates. */
+  maxInstantTradeHbar: number;
+  minCap: number;
+  maxCap: number;
+  /** Vault requests at/above this many tokens route to the 24h timelock hold. */
+  vaultAutoHoldThreshold: number;
+  autoPruneConsecutiveMisses: number;
+  autoPruneScoreFloor: number;
+}
+
+export const DEFAULT_OWNER_POLICY: DeskPolicy = {
+  paused: false,
+  maxInstantTradeHbar: 0.15,
+  minCap: 0.05,
+  maxCap: 0.25,
+  vaultAutoHoldThreshold: 0.3,
   autoPruneConsecutiveMisses: 3,
-  autoPruneScoreFloor: -5,
-} as const;
+  autoPruneScoreFloor: -2,
+};
 
 export function getFleetAgent(id: string): FleetAgent | undefined {
   return FLEET_AGENTS.find((a) => a.id === id);
 }
+
+/** Fleet agents with zero Bloxchain roles: callers that must revert with NoPermission. */
+export const ROGUE_CALLERS = FLEET_AGENTS.filter((a) => a.bloxchainRole === 'NONE').map((a) => a.id);
 
 export function getAgentsWithBloxchainRole(role: BloxchainAgentRole): FleetAgent[] {
   return FLEET_AGENTS.filter((a) => a.bloxchainRole === role);

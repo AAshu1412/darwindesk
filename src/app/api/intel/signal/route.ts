@@ -15,15 +15,14 @@ import {
   verifyAndSettleBlockyPayment,
 } from '@/lib/hedera/x402';
 
+import { isHederaAssetSymbol } from '@/lib/config/tokens';
+
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 function parseAsset(raw: string | null): SupportedMarketAsset {
   const upper = (raw ?? 'HBAR').toUpperCase();
-  if (upper === 'ETH' || upper === 'BTC' || upper === 'HBAR') {
-    return upper;
-  }
-  return 'HBAR';
+  return isHederaAssetSymbol(upper) ? upper : 'HBAR';
 }
 
 async function resolvePayToAccountId(): Promise<string> {

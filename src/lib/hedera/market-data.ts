@@ -1,11 +1,14 @@
-export type SupportedMarketAsset = 'HBAR' | 'ETH' | 'BTC';
+import { HEDERA_ASSET_SYMBOLS, HEDERA_ASSETS, type HederaAssetSymbol } from '../config/tokens';
+import { getSaucePoolQuote } from './defi';
+
+export type SupportedMarketAsset = HederaAssetSymbol;
 
 export interface AssetSpotQuote {
   asset: SupportedMarketAsset;
   priceUsd: number;
   change24hPct: number;
   volume24hUsd: number;
-  source: 'coingecko' | 'binance';
+  source: 'coingecko' | 'binance' | 'saucerswap-pool';
 }
 
 export interface MarketHeadline {
@@ -23,18 +26,6 @@ export interface LiveMarketIntelligence {
   realizedVolatilityPct: number;
   headlines: MarketHeadline[];
 }
-
-const COINGECKO_IDS: Record<SupportedMarketAsset, string> = {
-  HBAR: 'hedera-hashgraph',
-  ETH: 'ethereum',
-  BTC: 'bitcoin',
-};
-
-const BINANCE_SYMBOLS: Record<SupportedMarketAsset, string> = {
-  HBAR: 'HBARUSDT',
-  ETH: 'ETHUSDT',
-  BTC: 'BTCUSDT',
-};
 
 function decodeXmlEntities(text: string): string {
   return text
@@ -75,8 +66,10 @@ export function parseRssHeadlines(
   return items;
 }
 
-async function fetchCoinGeckoPrices(): Promise<Record<SupportedMarketAsset, AssetSpotQuote>> {
-  const ids = Object.values(COINGECKO_IDS).join(',');
+type PriceMap = Partial<Record<SupportedMarketAsset, AssetSpotQuote>>;
+
+async function fetchCoinGeckoPrices(): Promise<PriceMap> {
+  const ids = HEDERA_ASSET_SYMBOLS.map((a) => HEDERA_ASSETS[a].coingeckoId).join(',');
   const url = `https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
   const res = await fetch(url, { signal: AbortSignal.timeout(4_500), cache: 'no-store' });
   if (!res.ok) {
@@ -87,12 +80,10 @@ async function fetchCoinGeckoPrices(): Promise<Record<SupportedMarketAsset, Asse
     { usd?: number; usd_24h_change?: number; usd_24h_vol?: number }
   >;
 
-  const result = {} as Record<SupportedMarketAsset, AssetSpotQuote>;
-  for (const asset of ['HBAR', 'ETH', 'BTC'] as SupportedMarketAsset[]) {
-    const row = data[COINGECKO_IDS[asset]];
-    if (!row || typeof row.usd !== 'number') {
-      throw new Error(`CoinGecko missing price for ${asset}`);
-    }
+  const result: PriceMap = {};
+  for (const asset of HEDERA_ASSET_SYMBOLS) {
+    const row = data[HEDERA_ASSETS[asset].coingeckoId];
+    if (!row || typeof row.usd !== 'number') continue;
     result[asset] = {
       asset,
       priceUsd: row.usd,
@@ -104,8 +95,9 @@ async function fetchCoinGeckoPrices(): Promise<Record<SupportedMarketAsset, Asse
   return result;
 }
 
-async function fetchBinancePrices(): Promise<Record<SupportedMarketAsset, AssetSpotQuote>> {
-  const symbols = JSON.stringify(Object.values(BINANCE_SYMBOLS));
+async function fetchBinancePrices(): Promise<PriceMap> {
+  const listed = HEDERA_ASSET_SYMBOLS.filter((a) => HEDERA_ASSETS[a].binanceSymbol);
+  const symbols = JSON.stringify(listed.map((a) => HEDERA_ASSETS[a].binanceSymbol));
   const url = `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(symbols)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(4_500), cache: 'no-store' });
   if (!res.ok) {
@@ -119,12 +111,10 @@ async function fetchBinancePrices(): Promise<Record<SupportedMarketAsset, AssetS
   }>;
 
   const bySymbol = new Map(rows.map((r) => [r.symbol, r]));
-  const result = {} as Record<SupportedMarketAsset, AssetSpotQuote>;
-  for (const asset of ['HBAR', 'ETH', 'BTC'] as SupportedMarketAsset[]) {
-    const row = bySymbol.get(BINANCE_SYMBOLS[asset]);
-    if (!row) {
-      throw new Error(`Binance missing ticker for ${asset}`);
-    }
+  const result: PriceMap = {};
+  for (const asset of listed) {
+    const row = bySymbol.get(HEDERA_ASSETS[asset].binanceSymbol!);
+    if (!row) continue;
     result[asset] = {
       asset,
       priceUsd: Number(row.lastPrice),
@@ -136,12 +126,34 @@ async function fetchBinancePrices(): Promise<Record<SupportedMarketAsset, AssetS
   return result;
 }
 
+/** CoinGecko first, Binance fills gaps, SAUCE falls back to the SaucerSwap pool quote x HBAR price. */
 async function fetchLiveSpotPrices(): Promise<Record<SupportedMarketAsset, AssetSpotQuote>> {
-  try {
-    return await fetchCoinGeckoPrices();
-  } catch {
-    return await fetchBinancePrices();
+  const gecko = await fetchCoinGeckoPrices().catch((): PriceMap => ({}));
+  const missing = HEDERA_ASSET_SYMBOLS.filter((a) => !gecko[a] && HEDERA_ASSETS[a].binanceSymbol);
+  const binance = missing.length ? await fetchBinancePrices().catch((): PriceMap => ({})) : {};
+  const prices: PriceMap = { ...binance, ...gecko };
+
+  if (!prices.SAUCE && prices.HBAR) {
+    try {
+      const quote = await getSaucePoolQuote('1');
+      if (quote.impliedPriceHbarPerSauce > 0) {
+        prices.SAUCE = {
+          asset: 'SAUCE',
+          priceUsd: Number((quote.impliedPriceHbarPerSauce * prices.HBAR.priceUsd).toFixed(6)),
+          change24hPct: 0,
+          volume24hUsd: 0,
+          source: 'saucerswap-pool',
+        };
+      }
+    } catch {
+      // Pool quote unavailable; handled below.
+    }
   }
+
+  for (const asset of HEDERA_ASSET_SYMBOLS) {
+    if (!prices[asset]) throw new Error(`No live price source returned ${asset}.`);
+  }
+  return prices as Record<SupportedMarketAsset, AssetSpotQuote>;
 }
 
 async function fetchRssFeedHeadlines(

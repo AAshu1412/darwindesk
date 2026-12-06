@@ -1,3 +1,4 @@
+import { FLEET_AGENTS, getFleetAgent, type FleetAgentId } from '../config/fleet';
 import type { SaucePoolQuote } from '../hedera/defi';
 import type { LiveMarketIntelligence, SupportedMarketAsset } from '../hedera/market-data';
 
@@ -5,8 +6,14 @@ export type AgentStance = 'BUY' | 'SELL' | 'HOLD';
 export type LlmProviderTag = 'gemini' | 'groq' | 'quant-fallback';
 export type RoundScenarioMode = 'normal' | 'oversized-hold' | 'rogue-block';
 
+export type MarketRegime = 'risk-on' | 'risk-off' | 'chop';
+
 export interface AgentDebateVote {
-  agent: 'macro' | 'momentum' | 'contrarian' | 'risk';
+  agent: FleetAgentId;
+  /** Live ENS generation label, e.g. "momentum-v2". */
+  label: string;
+  /** Only set by the regime agent. */
+  regime?: MarketRegime;
   ensName: string;
   erc8004Id?: string;
   ensip25Verified?: boolean;
@@ -25,22 +32,27 @@ interface RawLlmVoteShape {
   proposedAmountHbar?: number;
   thesis?: string;
   keyCatalyst?: string;
+  regime?: string;
 }
 
-const ROLE_INSTRUCTIONS: Record<AgentDebateVote['agent'], string> = {
-  macro:
-    'You are Macro Strategist: analyze BTC/ETH market regime, liquidity, 24h flows, and headline macro catalysts.',
-  momentum:
-    'You are Momentum Alpha: analyze breakout trend strength, 24h percentage change, volume confirmation, and SaucerSwap liquidity.',
-  contrarian:
-    'You are Contrarian Mean-Revert: challenge crowded positioning, extreme moves, or hype headlines and propose disciplined counter-views.',
-  risk: 'You are Risk & Treasury Guardian: evaluate realized volatility, slippage risk, and whether position size complies with institutional caps.',
-};
+function roleInstruction(agent: FleetAgentId): string {
+  const meta = getFleetAgent(agent)!;
+  const base = `You are ${meta.roleTitle} (${meta.ensSubname} agent): ${meta.strategyDescription}`;
+  return agent === 'regime'
+    ? `${base} Also classify the market regime as "risk-on", "risk-off" or "chop".`
+    : base;
+}
+
+function parseRegime(value: unknown): MarketRegime | undefined {
+  const v = String(value ?? '').toLowerCase().trim();
+  return v === 'risk-on' || v === 'risk-off' || v === 'chop' ? v : undefined;
+}
 
 function sanitizeVote(
   raw: RawLlmVoteShape,
   defaults: {
     agent: AgentDebateVote['agent'];
+    label: string;
     ensName: string;
     erc8004Id?: string;
     ensip25Verified?: boolean;
@@ -75,6 +87,8 @@ function sanitizeVote(
 
   return {
     agent: defaults.agent,
+    label: defaults.label,
+    regime: defaults.agent === 'regime' ? (parseRegime(raw.regime) ?? defaults.fallback.regime) : undefined,
     ensName: defaults.ensName,
     erc8004Id: defaults.erc8004Id,
     ensip25Verified: defaults.ensip25Verified,
@@ -90,6 +104,7 @@ function sanitizeVote(
 
 function buildQuantitativeFallbackVote(params: {
   agent: AgentDebateVote['agent'];
+  label: string;
   ensName: string;
   erc8004Id?: string;
   ensip25Verified?: boolean;
@@ -97,7 +112,7 @@ function buildQuantitativeFallbackVote(params: {
   poolQuote: SaucePoolQuote | null;
   mode: RoundScenarioMode;
 }): AgentDebateVote {
-  const { agent, ensName, erc8004Id, ensip25Verified, intel, poolQuote, mode } = params;
+  const { agent, label, ensName, erc8004Id, ensip25Verified, intel, poolQuote, mode } = params;
   const focus = intel.prices[intel.requestedAsset];
   const btc = intel.prices.BTC;
   const topHeadline = intel.headlines[0]?.title ?? `${intel.requestedAsset} live orderflow`;
@@ -105,6 +120,7 @@ function buildQuantitativeFallbackVote(params: {
   if (mode === 'rogue-block' && agent === 'contrarian') {
     return {
       agent,
+      label,
       ensName,
       erc8004Id,
       ensip25Verified,
@@ -122,6 +138,7 @@ function buildQuantitativeFallbackVote(params: {
   if (mode === 'oversized-hold' && agent === 'momentum') {
     return {
       agent,
+      label,
       ensName,
       erc8004Id,
       ensip25Verified,
@@ -129,7 +146,7 @@ function buildQuantitativeFallbackVote(params: {
       confidence: 84,
       proposedAmountHbar: 0.25,
       targetAsset: intel.requestedAsset,
-      thesis: `${intel.requestedAsset} at $${focus.priceUsd} (${focus.change24hPct >= 0 ? '+' : ''}${focus.change24hPct}%): proposing oversized 50 MockUSDC breakout allocation requiring Risk review.`,
+      thesis: `${intel.requestedAsset} at $${focus.priceUsd} (${focus.change24hPct >= 0 ? '+' : ''}${focus.change24hPct}%): proposing an oversized vault allocation that requires the 24h Risk review hold.`,
       keyCatalyst: topHeadline.slice(0, 90),
       provider: 'quant-fallback',
     };
@@ -138,15 +155,18 @@ function buildQuantitativeFallbackVote(params: {
   const sauceNote = poolQuote ? `SaucerSwap 0.1 HBAR -> ${poolQuote.expectedOutSauce} SAUCE` : 'SaucerSwap V1';
 
   switch (agent) {
-    case 'macro': {
-      const stance: AgentStance = btc.change24hPct >= -1.5 ? 'BUY' : 'HOLD';
+    case 'regime': {
+      const regime: MarketRegime = btc.change24hPct >= 1 ? 'risk-on' : btc.change24hPct <= -1 ? 'risk-off' : 'chop';
+      const stance: AgentStance = regime === 'risk-on' ? 'BUY' : regime === 'risk-off' ? 'SELL' : 'HOLD';
       return {
         agent,
+        label,
+        regime,
         ensName,
         erc8004Id,
         ensip25Verified,
         stance,
-        confidence: btc.change24hPct >= 0 ? 78 : 66,
+        confidence: regime === 'chop' ? 58 : 74,
         proposedAmountHbar: 0.1,
         targetAsset: intel.requestedAsset,
         thesis: `BTC at $${btc.priceUsd.toLocaleString()} (${btc.change24hPct >= 0 ? '+' : ''}${btc.change24hPct}%) keeps liquidity supportive for ${intel.requestedAsset} accumulation via ${sauceNote}.`,
@@ -158,6 +178,7 @@ function buildQuantitativeFallbackVote(params: {
       const stance: AgentStance = focus.change24hPct >= -2.5 ? 'BUY' : 'SELL';
       return {
         agent,
+        label,
         ensName,
         erc8004Id,
         ensip25Verified,
@@ -175,6 +196,7 @@ function buildQuantitativeFallbackVote(params: {
         focus.change24hPct > 6 ? 'SELL' : focus.change24hPct < -4 ? 'BUY' : 'HOLD';
       return {
         agent,
+        label,
         ensName,
         erc8004Id,
         ensip25Verified,
@@ -192,6 +214,7 @@ function buildQuantitativeFallbackVote(params: {
         mode === 'normal' && intel.realizedVolatilityPct < 15 ? 'BUY' : 'HOLD';
       return {
         agent,
+        label,
         ensName,
         erc8004Id,
         ensip25Verified,
@@ -199,7 +222,7 @@ function buildQuantitativeFallbackVote(params: {
         confidence: 86,
         proposedAmountHbar: 0.1,
         targetAsset: intel.requestedAsset,
-        thesis: `Realized vol ${intel.realizedVolatilityPct}% is within 15% VAR cap; small 0.1 HBAR SaucerSwap swap + 5 MockUSDC Bloxchain Meta-Tx cleared under EIP-712 guardrails.`,
+        thesis: `Realized vol ${intel.realizedVolatilityPct}% is within 15% VAR cap; small 0.1 HBAR-notional SaucerSwap tranche stays inside the owner cap.`,
         keyCatalyst: `VAR check (${intel.realizedVolatilityPct}% <= 15%)`,
         provider: 'quant-fallback',
       };
@@ -288,8 +311,8 @@ export async function runFourAgentDebate(params: {
   poolQuote: SaucePoolQuote | null;
   mode: RoundScenarioMode;
   agentMetadata: Record<
-    'macro' | 'momentum' | 'contrarian' | 'risk',
-    { ensName: string; erc8004Id?: string; ensip25Verified?: boolean }
+    FleetAgentId,
+    { label: string; ensName: string; erc8004Id?: string; ensip25Verified?: boolean }
   >;
 }): Promise<{ votes: AgentDebateVote[]; primaryProvider: LlmProviderTag }> {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
@@ -298,7 +321,9 @@ export async function runFourAgentDebate(params: {
   const focus = params.intel.prices[params.intel.requestedAsset];
   const contextSummary = [
     `Asset focus: ${params.intel.requestedAsset} ($${focus.priceUsd}, 24h: ${focus.change24hPct}%, 24h vol: $${focus.volume24hUsd}).`,
-    `Market peers: BTC=$${params.intel.prices.BTC.priceUsd} (${params.intel.prices.BTC.change24hPct}%), ETH=$${params.intel.prices.ETH.priceUsd} (${params.intel.prices.ETH.change24hPct}%), HBAR=$${params.intel.prices.HBAR.priceUsd} (${params.intel.prices.HBAR.change24hPct}%).`,
+    `Market peers: ${Object.values(params.intel.prices)
+      .map((p) => `${p.asset}=$${p.priceUsd} (${p.change24hPct}%)`)
+      .join(', ')}.`,
     `Realized volatility: ${params.intel.realizedVolatilityPct}%. Sentiment: ${params.intel.sentiment}.`,
     params.poolQuote
       ? `SaucerSwap testnet quote: 0.1 HBAR -> ${params.poolQuote.expectedOutSauce} SAUCE.`
@@ -309,13 +334,14 @@ export async function runFourAgentDebate(params: {
     .filter(Boolean)
     .join('\n');
 
-  const agentKeys: AgentDebateVote['agent'][] = ['macro', 'momentum', 'contrarian', 'risk'];
+  const agentKeys = FLEET_AGENTS.map((a) => a.id);
 
   const votes = await Promise.all(
     agentKeys.map(async (agent) => {
       const meta = params.agentMetadata[agent];
       const fallback = buildQuantitativeFallbackVote({
         agent,
+        label: meta.label,
         ensName: meta.ensName,
         erc8004Id: meta.erc8004Id,
         ensip25Verified: meta.ensip25Verified,
@@ -328,13 +354,13 @@ export async function runFourAgentDebate(params: {
         return fallback;
       }
 
-      const prompt = `${ROLE_INSTRUCTIONS[agent]}
+      const prompt = `${roleInstruction(agent)}
 Analyze the live market telemetry below and return ONLY valid JSON with keys:
 - "stance": "BUY" | "SELL" | "HOLD"
 - "confidence": integer 0..100
 - "proposedAmountHbar": number between 0.05 and 0.25
 - "thesis": concise 1-sentence argument (< 200 chars) citing the live numbers
-- "keyCatalyst": concise 3-8 word catalyst label
+- "keyCatalyst": concise 3-8 word catalyst label${agent === 'regime' ? '\n- "regime": "risk-on" | "risk-off" | "chop"' : ''}
 
 Live Telemetry:
 ${contextSummary}`;
@@ -347,6 +373,7 @@ ${contextSummary}`;
           : await callGeminiAgentJson(prompt, geminiKey!);
         return sanitizeVote(raw, {
           agent,
+          label: meta.label,
           ensName: meta.ensName,
           erc8004Id: meta.erc8004Id,
           ensip25Verified: meta.ensip25Verified,

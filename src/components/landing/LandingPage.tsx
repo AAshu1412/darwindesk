@@ -50,12 +50,12 @@ const AGENTS: Array<{
   brief: string;
 }> = [
   {
-    key: 'macro',
+    key: 'regime',
     shape: 'circle',
     brand: 'bg-bau-blue',
-    title: 'Macro Strategist',
-    style: 'Regime & BTC/ETH catalysts',
-    brief: 'Reads market regime, liquidity, 24h flows and the headlines that move them.',
+    title: 'Market Regime Analyst',
+    style: 'Regime, liquidity & 24h flows',
+    brief: 'Classifies the regime (risk-on, risk-off, chop) from BTC/ETH liquidity, flows and headlines. Holds zero treasury roles.',
   },
   {
     key: 'momentum',
@@ -380,7 +380,7 @@ const STEPS: Array<{ title: string; kicker: string; body: string; icon: ReactNod
   {
     kicker: 'Debate',
     title: 'Four strategies argue in the open.',
-    body: 'Macro, Momentum, Contrarian and Risk each read live prices, volatility and headlines, then vote BUY, HOLD or SELL with a confidence and a proposed size.',
+    body: 'Regime, Momentum, Contrarian and Risk each read live prices, volatility and headlines, then vote BUY, HOLD or SELL with a confidence and a proposed size.',
     icon: <Users className="h-5 w-5" />,
   },
   {
@@ -523,7 +523,7 @@ function StepVisual({ index }: { index: number }) {
           className="rounded-2xl bg-white/[0.04] p-5 font-mono text-[14px] ring-1 ring-inset ring-white/10"
         >
           <div className="text-fg-3">setText(&quot;darwindesk.signal&quot;, …)</div>
-          <div className="mt-1.5 text-fg">macro.darwindesk.eth · own resolver only</div>
+          <div className="mt-1.5 text-fg">regime.darwindesk.eth · own resolver only</div>
         </motion.div>
       </div>
     );

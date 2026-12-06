@@ -3,7 +3,7 @@ loadEnv({ path: '.env' });
 loadEnv({ path: '.env.local', override: true });
 
 import { privateKeyToAccount } from 'viem/accounts';
-import { getAgentPrivateKey } from '../../src/lib/config/env';
+import { getUserWalletPrivateKey } from '../../src/lib/config/env';
 import {
   createHederaSdkClient,
   ensureHederaAccountKeyPopulated,
@@ -13,7 +13,7 @@ import {
   resolveFundedOperatorClient,
 } from '../../src/lib/hedera/accounts';
 import { getHederaRuntimeConfig, hashscanTxUrl } from '../../src/lib/hedera/config';
-import { executeSaucerSwapHbarForSauce } from '../../src/lib/hedera/defi';
+import { executeSaucerSwap } from '../../src/lib/hedera/defi';
 import { fetchRecentHcsDecisions, publishDecisionToHcs } from '../../src/lib/hedera/hcs';
 import { fetchPaidMarketSignal } from '../../src/lib/hedera/x402';
 
@@ -30,22 +30,22 @@ async function main() {
 
   const accounts = await resolveDeskHederaAccounts();
   const ownerAcc = accounts.find((a) => a.roleKey === 'owner');
-  const macroAcc = accounts.find((a) => a.roleKey === 'macro');
+  const userAcc = accounts.find((a) => a.roleKey === 'user');
   const operator = await resolveFundedOperatorClient();
 
-  const macroKey = getAgentPrivateKey('macro');
-  const macroEvm = privateKeyToAccount(macroKey).address;
-  const macroMirror = await fetchMirrorAccount(macroEvm);
-  const useMacro = Boolean(macroMirror.accountId && Number(macroMirror.hbarBalance) >= 0.5);
+  // USER_WALLET is the desk trader: it pays x402 and swaps.
+  const userKey = getUserWalletPrivateKey();
+  const userMirror = await fetchMirrorAccount(privateKeyToAccount(userKey).address);
+  const useUser = Boolean(userMirror.accountId && Number(userMirror.hbarBalance) >= 0.5);
 
-  const buyerAccountId = useMacro && macroMirror.accountId ? macroMirror.accountId : operator.accountId;
-  const buyerRawKey = useMacro ? macroKey : operator.rawPrivateKey;
+  const buyerAccountId = useUser && userMirror.accountId ? userMirror.accountId : operator.accountId;
+  const buyerRawKey = useUser ? userKey : operator.rawPrivateKey;
   const payToAccountId = ownerAcc?.accountId ?? operator.accountId;
 
   // Avoid paying from payTo to payTo if same account
   const settledPayTo =
-    payToAccountId === buyerAccountId && macroAcc?.accountId && macroAcc.accountId !== buyerAccountId
-      ? macroAcc.accountId
+    payToAccountId === buyerAccountId && userAcc?.accountId && userAcc.accountId !== buyerAccountId
+      ? userAcc.accountId
       : payToAccountId;
 
   try {
@@ -76,14 +76,16 @@ async function main() {
 
     // 2. SaucerSwap Testnet DeFi Swap
     console.log(`[2/3] Executing live SaucerSwap V1RouterV3 swap (0.1 HBAR -> SAUCE)...`);
-    const swap = await executeSaucerSwapHbarForSauce({
+    const swap = await executeSaucerSwap({
       privateKey: (buyerRawKey.startsWith('0x') ? buyerRawKey : `0x${buyerRawKey}`) as `0x${string}`,
-      amountHbar: '0.1',
+      tokenIn: 'HBAR',
+      tokenOut: 'SAUCE',
+      amountIn: '0.1',
     });
     console.log(`  PASS -> Swap tx: ${swap.txHash}`);
     console.log(`       HashScan: ${hashscanTxUrl(swap.txHash)}`);
     console.log(
-      `       Swapped ${swap.amountIn} ${swap.tokenInSymbol} -> ~${swap.expectedOut} ${swap.tokenOutSymbol} (SAUCE bal: ${swap.sauceBalanceAfter})\n`,
+      `       Swapped ${swap.amountIn} ${swap.tokenInSymbol} -> ~${swap.expectedOut} ${swap.tokenOutSymbol} (SAUCE bal: ${swap.outBalanceAfter})\n`,
     );
 
     // 3. HCS Audit Log Publish
@@ -103,7 +105,7 @@ async function main() {
           verdict: 'EXECUTE_NORMAL:BUY',
           swapTx: swap.txHash,
           votes: [
-            { a: 'macro', s: 'BUY', c: 80, hbar: 0.1 },
+            { a: 'regime', s: 'BUY', c: 80, hbar: 0.1 },
             { a: 'risk', s: 'BUY', c: 85, hbar: 0.1 },
           ],
         },

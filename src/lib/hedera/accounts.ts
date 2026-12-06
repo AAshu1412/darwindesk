@@ -1,3 +1,4 @@
+import { FLEET_AGENTS, type FleetAgentId } from '../config/fleet';
 import {
   AccountId,
   Client,
@@ -62,7 +63,7 @@ export interface MirrorAccountInfo {
 }
 
 export interface DeskHederaAccountView {
-  roleKey: 'owner' | 'macro' | 'momentum' | 'contrarian' | 'risk';
+  roleKey: 'owner' | 'user' | FleetAgentId;
   ensName: string;
   evmAddress: string;
   accountId?: string;
@@ -197,7 +198,7 @@ export async function fetchAccountTokenBalance(
 export async function resolveDeskHederaAccounts(): Promise<DeskHederaAccountView[]> {
   const { parentDomain } = getPublicEnsConfig();
   const entries: Array<{
-    roleKey: 'owner' | 'macro' | 'momentum' | 'contrarian' | 'risk';
+    roleKey: DeskHederaAccountView['roleKey'];
     ensName: string;
     evmAddress: string;
   }> = [
@@ -207,25 +208,15 @@ export async function resolveDeskHederaAccounts(): Promise<DeskHederaAccountView
       evmAddress: privateKeyToAccount(getDeskOwnerPrivateKey()).address,
     },
     {
-      roleKey: 'macro',
-      ensName: `macro.${parentDomain}`,
-      evmAddress: privateKeyToAccount(getAgentPrivateKey('macro')).address,
+      roleKey: 'user',
+      ensName: 'USER_WALLET',
+      evmAddress: privateKeyToAccount(getUserWalletPrivateKey()).address,
     },
-    {
-      roleKey: 'momentum',
-      ensName: `momentum.${parentDomain}`,
-      evmAddress: privateKeyToAccount(getAgentPrivateKey('momentum')).address,
-    },
-    {
-      roleKey: 'contrarian',
-      ensName: `contrarian.${parentDomain}`,
-      evmAddress: privateKeyToAccount(getAgentPrivateKey('contrarian')).address,
-    },
-    {
-      roleKey: 'risk',
-      ensName: `risk.${parentDomain}`,
-      evmAddress: privateKeyToAccount(getAgentPrivateKey('risk')).address,
-    },
+    ...FLEET_AGENTS.map((a) => ({
+      roleKey: a.id,
+      ensName: `${a.ensSubname}.${parentDomain}`,
+      evmAddress: privateKeyToAccount(getAgentPrivateKey(a.label)).address,
+    })),
   ];
 
   return Promise.all(

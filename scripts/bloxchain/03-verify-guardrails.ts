@@ -24,7 +24,7 @@ async function main() {
   console.log('[Test 1] Allowed Consensus Trade: risk signs 5 MockUSDC transfer, momentum broadcasts...');
   const allowed = await executeAllowedTrade({
     accountAddress,
-    amountUsdc: '5',
+    amount: '5',
   });
   console.log(`  PASS -> Tx confirmed: ${allowed.txHash}`);
   console.log(`       Explorer: ${allowed.explorerUrl}`);
@@ -34,12 +34,12 @@ async function main() {
 
   // 2a. Rejected Rogue Target Attack (MockDAI is NOT whitelisted)
   console.log(
-    '[Test 2a] Rogue Target Attack: macro attempts transfer against non-whitelisted MockDAI (broadcasting revert proof)...',
+    '[Test 2a] Rogue Target Attack: USER_WALLET attempts transfer against non-whitelisted MockDAI (broadcasting revert proof)...',
   );
   const rogueTarget = await simulateAndProveRejectedAction({
     accountAddress,
     mode: 'rogue-target',
-    amountUsdc: '25',
+    amount: '25',
     broadcast: true,
   });
   console.log(`  PASS (Blocked) -> Error: ${rogueTarget.errorName}`);
@@ -52,12 +52,13 @@ async function main() {
 
   // 2b. Rejected Unauthorized Caller (contrarian holds zero execution roles)
   console.log(
-    '[Test 2b] Unauthorized Caller Attack: contrarian attempts MockUSDC transfer without RBAC role...',
+    '[Test 2b] Unauthorized Caller Attack: regime attempts MockUSDC transfer without RBAC role...',
   );
   const unauthCaller = await simulateAndProveRejectedAction({
     accountAddress,
     mode: 'unauthorized-caller',
-    amountUsdc: '25',
+    caller: 'regime',
+    amount: '25',
     broadcast: true,
   });
   console.log(`  PASS (Blocked) -> Error: ${unauthCaller.errorName}`);
@@ -69,10 +70,10 @@ async function main() {
   }
 
   // 3. Review-Before-Settle Timelock Hold + Risk Cancellation
-  console.log('[Test 3] Review Hold & Cancel: macro submits 10 MockUSDC into 86,400s timelock, risk cancels...');
+  console.log('[Test 3] Review Hold & Cancel: USER_WALLET submits 10 MockUSDC into 86,400s timelock, risk cancels...');
   const hold = await submitHoldRequest({
     accountAddress,
-    amountUsdc: '10',
+    amount: '10',
   });
   console.log(`  Held txId=${hold.txId} (releaseAt=${hold.releaseAtIso})`);
   console.log(`       Hold Tx: ${hold.explorerUrl}`);

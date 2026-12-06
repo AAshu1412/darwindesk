@@ -24,6 +24,14 @@ import {
   parseUnits,
 } from 'viem';
 import { getAgentPrivateKey, getUserWalletPrivateKey } from '../config/env';
+import { FLEET_AGENTS, type FleetAgentId, ROGUE_CALLERS } from '../config/fleet';
+import {
+  getSepoliaVaultTokens,
+  getVaultTokenByAddress,
+  getWhitelistedVaultTokens,
+  type VaultTokenSymbol,
+  type WhitelistedVaultSymbol,
+} from '../config/tokens';
 import { MOCK_ERC20_ABI } from '../ens/abis';
 import { SEPOLIA_ENSV2_ADDRESSES, sepoliaAddressUrl, sepoliaTxUrl } from '../ens/addresses';
 import { createSepoliaPublicClient, createSepoliaWalletClient } from '../ens/clients';
@@ -65,7 +73,25 @@ export interface BloxchainRoleMatrixRow {
 
 export interface DecodedTransferIntent {
   recipient: Address;
-  amountUsdc: string;
+  tokenSymbol: VaultTokenSymbol | 'UNKNOWN';
+  decimals: number;
+  /** Human amount formatted with the token's own decimals. */
+  amount: string;
+}
+
+export interface VaultTokenBalance {
+  symbol: VaultTokenSymbol;
+  address: Address;
+  decimals: number;
+  balance: string;
+}
+
+export interface ZeroRoleAgentStatus {
+  id: FleetAgentId;
+  ensName: string;
+  address: Address;
+  assignedRoleCount: number;
+  note: string;
 }
 
 export interface BloxchainTxRecordView {
@@ -93,19 +119,12 @@ export interface BloxchainTreasuryState {
   broadcasters?: Address[];
   timeLockPeriodSec?: string;
   sepoliaEthBalance?: string;
-  mockUsdcAddress: Address;
   mockDaiAddress: Address;
-  mockUsdcDecimals: number;
-  mockUsdcBalance?: string;
+  vaultBalances: VaultTokenBalance[];
   whitelistedTargets: Address[];
   readiness?: FlowReadiness;
   roles: BloxchainRoleMatrixRow[];
-  contrarianStatus: {
-    ensName: string;
-    address: Address;
-    assignedRoleCount: number;
-    note: string;
-  };
+  zeroRoleAgents: ZeroRoleAgentStatus[];
   pendingTransactions: BloxchainTxRecordView[];
   recentTransactions: BloxchainTxRecordView[];
   officialConfig: {
@@ -127,7 +146,8 @@ export interface AllowedTradeResult {
   signerEnsName: string;
   broadcasterEnsName: string;
   recipient: Address;
-  amountUsdc: string;
+  tokenSymbol: WhitelistedVaultSymbol;
+  amount: string;
   treasuryBalanceBefore: string;
   treasuryBalanceAfter: string;
 }
@@ -143,7 +163,7 @@ export interface RejectedActionProof {
   targetContract: Address;
   targetLabel: string;
   functionSelector: Hex;
-  amountUsdc: string;
+  amount: string;
   errorName: string;
   explanation: string;
   rawRevert?: Hex;
@@ -162,7 +182,8 @@ export interface HoldRequestResult {
   releaseAtIso: string;
   requesterEnsName: string;
   recipient: Address;
-  amountUsdc: string;
+  tokenSymbol: WhitelistedVaultSymbol;
+  amount: string;
 }
 
 export interface CancelHoldResult {
@@ -210,7 +231,7 @@ export function normalizeRoleInfo(
 }
 
 function mapAddressToEnsName(address: Address, actors: DeskBloxchainActors): string {
-  const candidates = [actors.owner, actors.user, actors.macro, actors.momentum, actors.risk, actors.contrarian];
+  const candidates = [actors.owner, actors.user, ...FLEET_AGENTS.map((a) => actors[a.id])];
   const found = candidates.find((c) => isAddressEqual(c.address, address));
   return found ? found.ensName : `${address.slice(0, 8)}...${address.slice(-4)}`;
 }
@@ -225,10 +246,11 @@ function serializeOfficialConfig(cfg: OfficialSepoliaBloxchainConfig) {
   };
 }
 
-function decodeMockUsdcTransferIntent(
+/** Decodes an ERC20 transfer intent against any vault token (amount uses the target token's decimals). */
+export function decodeVaultTransferIntent(
+  target: Address,
   executionSelector: Hex,
   executionParams: Hex,
-  decimals: number,
 ): DecodedTransferIntent | undefined {
   if (executionSelector.toLowerCase() !== EngineBlox.ERC20_TRANSFER_SELECTOR.toLowerCase()) {
     return undefined;
@@ -238,13 +260,25 @@ function decodeMockUsdcTransferIntent(
       [{ type: 'address' }, { type: 'uint256' }],
       executionParams,
     );
+    const token = getVaultTokenByAddress(target);
+    const decimals = token?.decimals ?? 18;
     return {
       recipient,
-      amountUsdc: formatUnits(amount, decimals),
+      tokenSymbol: token?.symbol ?? 'UNKNOWN',
+      decimals,
+      amount: formatUnits(amount, decimals),
     };
   } catch {
     return undefined;
   }
+}
+
+function requireVaultToken(symbol: WhitelistedVaultSymbol) {
+  const token = getSepoliaVaultTokens()[symbol];
+  if (!token?.address) {
+    throw new Error(`${symbol} address is not configured. Run \`pnpm migrate:v2\` and sync env.`);
+  }
+  return { ...token, address: token.address };
 }
 
 export async function getTreasuryState(
@@ -254,18 +288,7 @@ export async function getTreasuryState(
   const cfg = getOfficialSepoliaBloxchainConfig();
   const actors = resolveDeskBloxchainActors();
 
-  let decimals = 6;
-  try {
-    decimals = Number(
-      await publicClient.readContract({
-        address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
-        abi: MOCK_ERC20_ABI,
-        functionName: 'decimals',
-      }),
-    );
-  } catch {
-    decimals = 6;
-  }
+  const vaultTokens = getWhitelistedVaultTokens();
 
   let accountAddress: Address;
   try {
@@ -275,17 +298,17 @@ export async function getTreasuryState(
       configured: false,
       setupReason: err instanceof Error ? err.message : String(err),
       chainId: cfg.chainId,
-      mockUsdcAddress: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
       mockDaiAddress: SEPOLIA_ENSV2_ADDRESSES.MockDAI,
-      mockUsdcDecimals: decimals,
+      vaultBalances: [],
       whitelistedTargets: [],
       roles: [],
-      contrarianStatus: {
-        ensName: actors.contrarian.ensName,
-        address: actors.contrarian.address,
+      zeroRoleAgents: ROGUE_CALLERS.map((id) => ({
+        id,
+        ensName: actors[id].ensName,
+        address: actors[id].address,
         assignedRoleCount: 0,
         note: 'Treasury not yet deployed.',
-      },
+      })),
       pendingTransactions: [],
       recentTransactions: [],
       officialConfig: serializeOfficialConfig(cfg),
@@ -306,13 +329,13 @@ export async function getTreasuryState(
     timeLockPeriodSec,
     protocolVersion,
     rawEthBalance,
-    rawUsdcBalance,
+    rawVaultBalances,
     supportedRoles,
     whitelistedTargets,
     readiness,
     pendingIds,
     historyRecords,
-    contrarianRoles,
+    zeroRoleAgentRoles,
   ] = await Promise.all([
     secureOwnable.owner(),
     secureOwnable.getRecovery(),
@@ -320,12 +343,13 @@ export async function getTreasuryState(
     secureOwnable.getTimeLockPeriodSec(),
     secureOwnable.protocolVersion(),
     publicClient.getBalance({ address: accountAddress }),
-    publicClient.readContract({
-      address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
-      abi: MOCK_ERC20_ABI,
-      functionName: 'balanceOf',
-      args: [accountAddress],
-    }),
+    Promise.all(
+      vaultTokens.map((t) =>
+        publicClient
+          .readContract({ address: t.address, abi: MOCK_ERC20_ABI, functionName: 'balanceOf', args: [accountAddress] })
+          .catch(() => 0n),
+      ),
+    ),
     runtimeRbac.getSupportedRoles(actors.owner.address),
     guardController.getFunctionWhitelistTargets(
       EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
@@ -334,7 +358,7 @@ export async function getTreasuryState(
     checkDeskExecutionReadiness(guardController),
     guardController.getPendingTransactions(actors.owner.address),
     guardController.getTransactionHistory(1n, 25n, actors.owner.address).catch(() => []),
-    runtimeRbac.getWalletRoles(actors.contrarian.address, actors.owner.address),
+    Promise.all(ROGUE_CALLERS.map((id) => runtimeRbac.getWalletRoles(actors[id].address, actors.owner.address))),
   ]);
 
   const roleSet = new Set(supportedRoles.map((r) => r.toLowerCase()));
@@ -431,7 +455,7 @@ export async function getTreasuryState(
       requesterEnsName: mapAddressToEnsName(requester, actors),
       target,
       executionSelector,
-      decodedTransfer: decodeMockUsdcTransferIntent(executionSelector, executionParams, decimals),
+      decodedTransfer: decodeVaultTransferIntent(target, executionSelector, executionParams),
     };
   };
 
@@ -459,22 +483,29 @@ export async function getTreasuryState(
     broadcasters,
     timeLockPeriodSec: (timeLockPeriodSec ?? 0n).toString(),
     sepoliaEthBalance: formatEther(rawEthBalance),
-    mockUsdcAddress: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
     mockDaiAddress: SEPOLIA_ENSV2_ADDRESSES.MockDAI,
-    mockUsdcDecimals: decimals,
-    mockUsdcBalance: formatUnits(rawUsdcBalance, decimals),
+    vaultBalances: vaultTokens.map((t, i) => ({
+      symbol: t.symbol,
+      address: t.address,
+      decimals: t.decimals,
+      balance: formatUnits(rawVaultBalances[i] ?? 0n, t.decimals),
+    })),
     whitelistedTargets,
     readiness,
     roles,
-    contrarianStatus: {
-      ensName: actors.contrarian.ensName,
-      address: actors.contrarian.address,
-      assignedRoleCount: contrarianRoles.length,
-      note:
-        contrarianRoles.length === 0
-          ? 'Zero execution roles assigned — any trade attempt reverts NoPermission.'
-          : `Unexpected roles assigned: ${contrarianRoles.join(', ')}`,
-    },
+    zeroRoleAgents: ROGUE_CALLERS.map((id, i) => {
+      const assigned = zeroRoleAgentRoles[i] ?? [];
+      return {
+        id,
+        ensName: actors[id].ensName,
+        address: actors[id].address,
+        assignedRoleCount: assigned.length,
+        note:
+          assigned.length === 0
+            ? 'Zero execution roles assigned — any trade attempt reverts NoPermission.'
+            : `Unexpected roles assigned: ${assigned.join(', ')}`,
+      };
+    }),
     pendingTransactions,
     recentTransactions,
     officialConfig: serializeOfficialConfig(cfg),
@@ -483,32 +514,27 @@ export async function getTreasuryState(
 }
 
 export async function executeAllowedTrade(input?: {
+  token?: WhitelistedVaultSymbol;
   recipient?: string;
-  amountUsdc?: string;
+  amount?: string;
   accountAddress?: Address;
 }): Promise<AllowedTradeResult> {
   const publicClient = createSepoliaPublicClient();
   const actors = resolveDeskBloxchainActors();
   const accountAddress = input?.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+  const token = requireVaultToken(input?.token ?? 'MockUSDC');
 
   const targetRecipient: Address =
     input?.recipient && isAddress(input.recipient) ? input.recipient : actors.user.address;
-  const amountText = input?.amountUsdc?.trim() || '10';
-
-  const decimals = Number(
-    await publicClient.readContract({
-      address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
-      abi: MOCK_ERC20_ABI,
-      functionName: 'decimals',
-    }),
-  );
+  const amountText = input?.amount?.trim() || '0.1';
+  const decimals = token.decimals;
   const rawAmount = parseUnits(amountText, decimals);
   if (rawAmount <= 0n) {
-    throw new Error('Trade amount must be greater than zero MockUSDC.');
+    throw new Error(`Trade amount must be greater than zero ${token.symbol}.`);
   }
 
   const rawBalanceBefore = await publicClient.readContract({
-    address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    address: token.address,
     abi: MOCK_ERC20_ABI,
     functionName: 'balanceOf',
     args: [accountAddress],
@@ -516,7 +542,7 @@ export async function executeAllowedTrade(input?: {
 
   if (rawBalanceBefore < rawAmount) {
     throw new Error(
-      `Treasury BasicAccount (${accountAddress}) holds ${formatUnits(rawBalanceBefore, decimals)} MockUSDC, which is less than ${amountText} MockUSDC. Run \`pnpm blox:deploy\` to mint MockUSDC to the treasury.`,
+      `Treasury BasicAccount (${accountAddress}) holds ${formatUnits(rawBalanceBefore, decimals)} ${token.symbol}, which is less than ${amountText} ${token.symbol}.`,
     );
   }
 
@@ -550,7 +576,7 @@ export async function executeAllowedTrade(input?: {
   const unsigned = await metaTxSigner.createUnsignedMetaTransactionForNew(
     {
       requester: actors.risk.address,
-      target: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+      target: token.address,
       value: 0n,
       gasLimit: 500_000n,
       operationType: ERC20_TRANSFER_OPERATION,
@@ -571,7 +597,7 @@ export async function executeAllowedTrade(input?: {
 
   const txId = txIdFromReceipt(receipt, { address: accountAddress });
   const rawBalanceAfter = await publicClient.readContract({
-    address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    address: token.address,
     abi: MOCK_ERC20_ABI,
     functionName: 'balanceOf',
     args: [accountAddress],
@@ -586,7 +612,8 @@ export async function executeAllowedTrade(input?: {
     signerEnsName: actors.risk.ensName,
     broadcasterEnsName: actors.momentum.ensName,
     recipient: targetRecipient,
-    amountUsdc: amountText,
+    tokenSymbol: token.symbol as WhitelistedVaultSymbol,
+    amount: amountText,
     treasuryBalanceBefore: formatUnits(rawBalanceBefore, decimals),
     treasuryBalanceAfter: formatUnits(rawBalanceAfter, decimals),
   };
@@ -594,7 +621,9 @@ export async function executeAllowedTrade(input?: {
 
 export async function simulateAndProveRejectedAction(input: {
   mode: RejectionDemoMode;
-  amountUsdc?: string;
+  /** Zero-role fleet agent used for the unauthorized-caller proof. */
+  caller?: FleetAgentId;
+  amount?: string;
   broadcast?: boolean;
   accountAddress?: Address;
 }): Promise<RejectedActionProof> {
@@ -602,14 +631,18 @@ export async function simulateAndProveRejectedAction(input: {
   const actors = resolveDeskBloxchainActors();
   const accountAddress = input.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
 
-  const amountText = input.amountUsdc?.trim() || '25';
+  const amountText = input.amount?.trim() || '25';
   const decimals = 6;
   const rawAmount = parseUnits(amountText, decimals);
 
   const isRogueTarget = input.mode === 'rogue-target';
+  const rogueId: FleetAgentId = input.caller ?? 'contrarian';
+  if (!isRogueTarget && !ROGUE_CALLERS.includes(rogueId)) {
+    throw new Error(`${rogueId} holds a Bloxchain role; pick a zero-role caller (${ROGUE_CALLERS.join(', ')}).`);
+  }
   // Rogue target needs a caller that holds DESK_REQUESTER, so the revert is TargetNotWhitelisted, not NoPermission.
-  const caller = isRogueTarget ? actors.user : actors.contrarian;
-  const callerKey = isRogueTarget ? getUserWalletPrivateKey() : getAgentPrivateKey('contrarian');
+  const caller = isRogueTarget ? actors.user : actors[rogueId];
+  const callerKey = isRogueTarget ? getUserWalletPrivateKey() : getAgentPrivateKey(rogueId);
   const targetContract = isRogueTarget
     ? SEPOLIA_ENSV2_ADDRESSES.MockDAI
     : SEPOLIA_ENSV2_ADDRESSES.MockUSDC;
@@ -617,7 +650,7 @@ export async function simulateAndProveRejectedAction(input: {
     ? 'MockDAI (Non-Whitelisted Target)'
     : 'MockUSDC (Whitelisted Target, Unauthorized Caller)';
 
-  const executionParams = buildErc20TransferParams(actors.contrarian.address, rawAmount);
+  const executionParams = buildErc20TransferParams(caller.address, rawAmount);
   const args = [
     targetContract,
     0n,
@@ -678,7 +711,7 @@ export async function simulateAndProveRejectedAction(input: {
     targetContract,
     targetLabel,
     functionSelector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
-    amountUsdc: amountText,
+    amount: amountText,
     errorName,
     explanation,
     rawRevert,
@@ -689,27 +722,22 @@ export async function simulateAndProveRejectedAction(input: {
 }
 
 export async function submitHoldRequest(input?: {
+  token?: WhitelistedVaultSymbol;
   recipient?: string;
-  amountUsdc?: string;
+  amount?: string;
   accountAddress?: Address;
 }): Promise<HoldRequestResult> {
   const publicClient = createSepoliaPublicClient();
   const actors = resolveDeskBloxchainActors();
   const accountAddress = input?.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
+  const token = requireVaultToken(input?.token ?? 'MockUSDC');
 
   const targetRecipient: Address =
-    input?.recipient && isAddress(input.recipient) ? input.recipient : actors.momentum.address;
-  const amountText = input?.amountUsdc?.trim() || '50';
-  const decimals = Number(
-    await publicClient.readContract({
-      address: SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
-      abi: MOCK_ERC20_ABI,
-      functionName: 'decimals',
-    }),
-  );
-  const rawAmount = parseUnits(amountText, decimals);
+    input?.recipient && isAddress(input.recipient) ? input.recipient : actors.user.address;
+  const amountText = input?.amount?.trim() || token.defaultOversizedAmount;
+  const rawAmount = parseUnits(amountText, token.decimals);
   if (rawAmount <= 0n) {
-    throw new Error('Hold amount must be greater than zero MockUSDC.');
+    throw new Error(`Hold amount must be greater than zero ${token.symbol}.`);
   }
 
   const requesterWallet = createSepoliaWalletClient(getUserWalletPrivateKey());
@@ -722,7 +750,7 @@ export async function submitHoldRequest(input?: {
 
   const executionParams = buildErc20TransferParams(targetRecipient, rawAmount);
   const txRes = await requesterGuard.executeWithTimeLock(
-    SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+    token.address,
     0n,
     EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
     executionParams,
@@ -754,7 +782,8 @@ export async function submitHoldRequest(input?: {
     releaseAtIso: new Date(Number(record.releaseTime) * 1000).toISOString(),
     requesterEnsName: actors.user.ensName,
     recipient: targetRecipient,
-    amountUsdc: amountText,
+    tokenSymbol: token.symbol as WhitelistedVaultSymbol,
+    amount: amountText,
   };
 }
 

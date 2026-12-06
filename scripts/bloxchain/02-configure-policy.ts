@@ -59,9 +59,9 @@ async function main() {
       console.log(`      selector=${p.functionSelector} actions=[${p.actions.join(', ')}]`);
     }
   }
-  console.log(
-    `  - ${state.contrarianStatus.ensName} (${state.contrarianStatus.address}): roles=${state.contrarianStatus.assignedRoleCount} (${state.contrarianStatus.note})\n`,
-  );
+  for (const z of state.zeroRoleAgents) {
+    console.log(`  - ${z.ensName} (${z.address}): roles=${z.assignedRoleCount} (${z.note})`);
+  }
 
   if (!report.readiness.open) {
     throw new Error('Bloxchain flowReadiness is not open after configuration!');

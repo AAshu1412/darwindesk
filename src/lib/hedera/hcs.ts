@@ -20,7 +20,10 @@ export interface HcsDecisionBundleInput {
   roundId: string;
   asset: string;
   mode: string;
-  backedAgent?: string;
+  /** Trade decision code (EXECUTE, HOLD_NO_INVENTORY, ...). */
+  plan?: string;
+  /** Agent label flagged for auto-prune this round. */
+  pruneLabel?: string;
   priceUsd: number;
   change24hPct: number;
   x402Tx?: string;
@@ -61,7 +64,8 @@ export function compactHcsPayload(input: HcsDecisionBundleInput): string {
     r: input.roundId.slice(0, 24),
     a: input.asset.slice(0, 10),
     m: input.mode.slice(0, 16),
-    b: input.backedAgent?.slice(0, 16),
+    pl: input.plan?.slice(0, 20),
+    pr: input.pruneLabel?.slice(0, 20),
     p: Number(input.priceUsd.toFixed(6)),
     c: Number(input.change24hPct.toFixed(2)),
     x: input.x402Tx?.slice(0, 48),
@@ -92,6 +96,8 @@ export function compactHcsPayload(input: HcsDecisionBundleInput): string {
     r: base.r,
     a: base.a,
     m: base.m,
+    pl: base.pl,
+    pr: base.pr,
     p: base.p,
     d: base.d,
     x: base.x,

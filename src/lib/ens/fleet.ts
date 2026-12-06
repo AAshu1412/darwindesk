@@ -237,7 +237,7 @@ async function discoverActiveAgentLabels(
 
   // Preserve intuitive ordering: base agents first (with vN sorted naturally), then any extras
   const orderIndex = (lbl: string): number => {
-    const base = lbl.replace(/-v\d+$/, '') as (typeof BASE_AGENT_LABELS)[number];
+    const base = lbl.replace(/-v\d+$/, '');
     const idx = BASE_AGENT_LABELS.indexOf(base);
     return idx === -1 ? 99 : idx;
   };
@@ -563,20 +563,23 @@ export async function requireUserRegistryAddress(
 }
 
 /**
- * Executes an ALLOWED live Sepolia write: the agent EOA updates its own `darwindesk.signal` text record.
+ * Executes an ALLOWED live Sepolia write: the agent EOA updates its own EAC-scoped text records
+ * (`darwindesk.signal`, `darwindesk.pnl`) in one PermissionedResolver multicall transaction.
  */
-export async function executeAllowedSignalUpdate(params: {
+export async function executeAgentRecordsUpdate(params: {
   label: string;
-  signalText?: string;
+  records: Record<string, string>;
 }): Promise<{
   label: string;
   fullName: string;
   agentAddress: Address;
   resolverAddress: Address;
-  signalText: string;
+  records: Record<string, string>;
   txHash: Hex;
   etherscanUrl: string;
 }> {
+  const entries = Object.entries(params.records).filter(([, v]) => v.trim());
+  if (entries.length === 0) throw new Error('No ENS records to update.');
   const cfg = getPublicEnsConfig();
   const publicClient = createSepoliaPublicClient(cfg.sepoliaRpcUrl);
   const agentWallet = createSepoliaWalletClient(getAgentPrivateKey(params.label), cfg.sepoliaRpcUrl);
@@ -593,28 +596,49 @@ export async function executeAllowedSignalUpdate(params: {
   }
 
   const fullName = `${params.label}.${cfg.parentDomain}`;
-  const signalText =
-    params.signalText?.trim() ||
-    `LIVE SIGNAL (${new Date().toISOString().slice(11, 19)}Z) | ${params.label.toUpperCase()} active bias verified via ENSv2 EAC`;
+  const dnsName = dnsEncodeName(fullName);
+  const calls = entries.map(([key, value]) =>
+    encodeFunctionData({ abi: PERMISSIONED_RESOLVER_ABI, functionName: 'setText', args: [dnsName, key, value] }),
+  );
 
-  const txHash = await agentWallet.writeContract({
-    address: getAddress(resolverAddress),
-    abi: PERMISSIONED_RESOLVER_ABI,
-    functionName: 'setText',
-    args: [dnsEncodeName(fullName), 'darwindesk.signal', signalText],
-  });
+  const txHash =
+    calls.length === 1
+      ? await agentWallet.writeContract({
+          address: getAddress(resolverAddress),
+          abi: PERMISSIONED_RESOLVER_ABI,
+          functionName: 'setText',
+          args: [dnsName, entries[0][0], entries[0][1]],
+        })
+      : await agentWallet.writeContract({
+          address: getAddress(resolverAddress),
+          abi: PERMISSIONED_RESOLVER_ABI,
+          functionName: 'multicall',
+          args: [calls],
+        });
 
-  await publicClient.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+  if (receipt.status !== 'success') {
+    throw new Error(`ENS record update reverted for ${fullName}: ${sepoliaTxUrl(txHash)}`);
+  }
 
   return {
     label: params.label,
     fullName,
     agentAddress: agentWallet.account.address,
     resolverAddress: getAddress(resolverAddress),
-    signalText,
+    records: Object.fromEntries(entries),
     txHash,
     etherscanUrl: sepoliaTxUrl(txHash),
   };
+}
+
+/** Single `darwindesk.signal` write (used by the ENS test-update route). */
+export async function executeAllowedSignalUpdate(params: { label: string; signalText?: string }) {
+  const signalText =
+    params.signalText?.trim() ||
+    `LIVE SIGNAL (${new Date().toISOString().slice(11, 19)}Z) | ${params.label.toUpperCase()} active bias verified via ENSv2 EAC`;
+  const res = await executeAgentRecordsUpdate({ label: params.label, records: { 'darwindesk.signal': signalText } });
+  return { ...res, signalText };
 }
 
 /**

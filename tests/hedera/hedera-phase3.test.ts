@@ -7,6 +7,12 @@ import {
   SAUCERSWAP_TESTNET,
   tinybarsToWeibars,
 } from '../../src/lib/hedera/config';
+import {
+  computeBufferedGasLimit,
+  computeHtsApprovalAmount,
+  DEFAULT_SAUCERSWAP_GAS_LIMIT,
+  HEDERA_INT64_MAX,
+} from '../../src/lib/hedera/defi';
 import { compactHcsPayload, HCS_SAFE_SINGLE_CHUNK_BYTES } from '../../src/lib/hedera/hcs';
 import { parseRssHeadlines } from '../../src/lib/hedera/market-data';
 import {
@@ -139,5 +145,22 @@ describe('Phase 3 Hedera + x402 + Multi-Agent Consensus', () => {
     expect(items[0]?.title).toBe('Hedera & SaucerSwap DeFi TVL Jumps 18%');
     expect(items[0]?.source).toBe('CoinDesk');
     expect(items[1]?.title).toBe('BTC & ETH Volatility Compresses Ahead of Macro Print');
+  });
+
+  it('computes safe int64 HTS approval amounts and +25% buffered gas limits (600k fallback)', () => {
+    const smallApproval = computeHtsApprovalAmount(30_000n);
+    expect(smallApproval).toBe(100_000_000_000n);
+    expect(smallApproval).toBeLessThan(HEDERA_INT64_MAX);
+
+    const largeApproval = computeHtsApprovalAmount(50_000_000_000n);
+    expect(largeApproval).toBe(500_000_000_000n);
+    expect(largeApproval).toBeLessThan(HEDERA_INT64_MAX);
+
+    expect(computeHtsApprovalAmount(HEDERA_INT64_MAX)).toBe(HEDERA_INT64_MAX);
+    expect(() => computeHtsApprovalAmount(0n)).toThrow();
+
+    expect(computeBufferedGasLimit(200_000n)).toBe(250_000n);
+    expect(computeBufferedGasLimit(null)).toBe(DEFAULT_SAUCERSWAP_GAS_LIMIT);
+    expect(DEFAULT_SAUCERSWAP_GAS_LIMIT).toBe(600_000n);
   });
 });

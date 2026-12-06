@@ -88,6 +88,23 @@ async function main() {
       `       Swapped ${swap.amountIn} ${swap.tokenInSymbol} -> ~${swap.expectedOut} ${swap.tokenOutSymbol} (SAUCE bal: ${swap.outBalanceAfter})\n`,
     );
 
+    // 2b. Verify HTS-in swap (native AccountAllowanceApproveTransaction + swapExactTokensForETH)
+    const sauceReturnNum = Math.max(0.05, Number((Number(swap.expectedOut) * 0.5).toFixed(4)));
+    console.log(
+      `[2b/3] Executing HTS-in SaucerSwap V1 swap (${sauceReturnNum} SAUCE -> HBAR via native HTS allowance)...`,
+    );
+    const swapBack = await executeSaucerSwap({
+      privateKey: (buyerRawKey.startsWith('0x') ? buyerRawKey : `0x${buyerRawKey}`) as `0x${string}`,
+      tokenIn: 'SAUCE',
+      tokenOut: 'HBAR',
+      amountIn: String(sauceReturnNum),
+    });
+    console.log(`  PASS -> HTS-in Swap tx: ${swapBack.txHash}`);
+    console.log(`       HashScan: ${hashscanTxUrl(swapBack.txHash)}`);
+    console.log(
+      `       Swapped ${swapBack.amountIn} ${swapBack.tokenInSymbol} -> ~${swapBack.expectedOut} ${swapBack.tokenOutSymbol} (HBAR bal: ${swapBack.outBalanceAfter})\n`,
+    );
+
     // 3. HCS Audit Log Publish
     console.log(`[3/3] Publishing compact verification audit bundle to HCS topic ${hederaCfg.hcsTopicId}...`);
     const hcsClient = createHederaSdkClient(buyerAccountId, parseHederaPrivateKey(buyerRawKey));

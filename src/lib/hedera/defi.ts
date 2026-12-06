@@ -1,9 +1,17 @@
+import {
+  AccountAllowanceApproveTransaction,
+  AccountId as HieroAccountId,
+  Client as HieroClient,
+  PrivateKey as HieroPrivateKey,
+  TokenId as HieroTokenId,
+} from '@hiero-ledger/sdk';
 import { Address, formatUnits, Hex, parseAbi, parseUnits } from 'viem';
 import { HEDERA_ASSETS, type TradableHederaSymbol } from '../config/tokens';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   createHederaPublicClient,
   createHederaWalletClient,
+  ensureHederaAccountKeyPopulated,
   ensureSauceTokenAssociated,
   fetchAccountTokenBalance,
   fetchMirrorAccount,
@@ -90,10 +98,51 @@ export const SAUCERSWAP_V1_ROUTER_ABI = parseAbi([
   'function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] calldata path, address to, uint256 deadline) external returns (uint256[] memory amounts)',
 ]);
 
-const HTS_ERC20_ABI = parseAbi([
-  'function approve(address spender, uint256 amount) external returns (bool)',
+const HTS_ERC20_ALLOWANCE_ABI = parseAbi([
   'function allowance(address owner, address spender) external view returns (uint256)',
 ]);
+
+export const HEDERA_INT64_MAX = 9_223_372_036_854_775_807n;
+export const DEFAULT_SAUCERSWAP_GAS_LIMIT = 600_000n;
+const DEFAULT_HTS_APPROVAL_FLOOR = 100_000_000_000n;
+
+/**
+ * HTS token allowances are signed 64-bit integers (int64), never uint256.max.
+ * Approves max(amountIn * 10, 100_000_000_000n) clamped safely below int64.MAX.
+ */
+export function computeHtsApprovalAmount(amountInRaw: bigint): bigint {
+  if (amountInRaw <= 0n) {
+    throw new Error(`Approval amount must be > 0 (got ${amountInRaw}).`);
+  }
+  const scaled = amountInRaw * 10n;
+  const candidate = scaled > DEFAULT_HTS_APPROVAL_FLOOR ? scaled : DEFAULT_HTS_APPROVAL_FLOOR;
+  return candidate > HEDERA_INT64_MAX ? HEDERA_INT64_MAX : candidate;
+}
+
+/** Dynamic gas estimation helper: +25% buffer, falling back to 600,000 gas. */
+export function computeBufferedGasLimit(estimatedGas?: bigint | null): bigint {
+  if (estimatedGas !== undefined && estimatedGas !== null && estimatedGas > 0n) {
+    return (estimatedGas * 125n) / 100n;
+  }
+  return DEFAULT_SAUCERSWAP_GAS_LIMIT;
+}
+
+async function resolveSwapGasLimit(estimate: () => Promise<bigint>): Promise<bigint> {
+  try {
+    return computeBufferedGasLimit(await estimate());
+  } catch {
+    return DEFAULT_SAUCERSWAP_GAS_LIMIT;
+  }
+}
+
+function parseHieroPrivateKey(rawKey: string): HieroPrivateKey {
+  const trimmed = rawKey.trim();
+  const cleanHex = trimmed.startsWith('0x') ? trimmed.slice(2) : trimmed;
+  if (/^[0-9a-fA-F]{64}$/.test(cleanHex)) {
+    return HieroPrivateKey.fromStringECDSA(cleanHex);
+  }
+  return HieroPrivateKey.fromString(trimmed);
+}
 
 export interface SaucePoolQuote {
   pair: 'HBAR/SAUCE';
@@ -227,53 +276,132 @@ export async function executeSaucerSwap(params: {
   const router = SAUCERSWAP_TESTNET.v1RouterEvm;
 
   if (tokenIn !== 'HBAR') {
-    const allowance = await publicClient.readContract({
+    const currentAllowance = await publicClient.readContract({
       address: inAsset.evm!,
-      abi: HTS_ERC20_ABI,
+      abi: HTS_ERC20_ALLOWANCE_ABI,
       functionName: 'allowance',
       args: [traderEvm, router],
     });
-    if (allowance < amountInRaw) {
-      const approveHash = await walletClient.writeContract({
-        address: inAsset.evm!,
-        abi: HTS_ERC20_ABI,
-        functionName: 'approve',
-        args: [router, amountInRaw * 10n],
-        gas: 500_000n,
-      });
-      await publicClient.waitForTransactionReceipt({ hash: approveHash });
+
+    if (currentAllowance < amountInRaw) {
+      if (!mirror.hasKey) {
+        await ensureHederaAccountKeyPopulated({
+          accountId: mirror.accountId,
+          rawPrivateKey: params.privateKey,
+        });
+      }
+
+      const approvalAmount = computeHtsApprovalAmount(amountInRaw);
+      const sdkPk = parseHieroPrivateKey(params.privateKey);
+      const sdkClient = HieroClient.forTestnet();
+      sdkClient.setOperator(HieroAccountId.fromString(mirror.accountId), sdkPk);
+
+      try {
+        const approveTx = await new AccountAllowanceApproveTransaction()
+          .approveTokenAllowance(
+            HieroTokenId.fromString(inAsset.tokenId!),
+            HieroAccountId.fromString(mirror.accountId),
+            HieroAccountId.fromString(SAUCERSWAP_TESTNET.v1RouterId),
+            approvalAmount,
+          )
+          .freezeWith(sdkClient)
+          .sign(sdkPk);
+
+        const approveResp = await approveTx.execute(sdkClient);
+        const approveReceipt = await approveResp.getReceipt(sdkClient);
+        const statusStr = approveReceipt.status.toString();
+        if (statusStr !== 'SUCCESS') {
+          throw new Error(
+            `Native HTS allowance approval for ${tokenIn} (${inAsset.tokenId}) failed (${approveResp.transactionId.toString()}): status=${statusStr}`,
+          );
+        }
+      } finally {
+        sdkClient.close();
+      }
+
+      // Allow the EVM relay & HTS precompile to observe the native allowance before submitting the swap.
+      let verifiedAllowance = 0n;
+      const pollDeadline = Date.now() + 12_000;
+      while (Date.now() < pollDeadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        verifiedAllowance = await publicClient.readContract({
+          address: inAsset.evm!,
+          abi: HTS_ERC20_ALLOWANCE_ABI,
+          functionName: 'allowance',
+          args: [traderEvm, router],
+        });
+        if (verifiedAllowance >= amountInRaw) break;
+      }
+
+      if (verifiedAllowance < amountInRaw) {
+        throw new Error(
+          `HTS allowance for ${tokenIn} (${inAsset.tokenId}) on spender ${SAUCERSWAP_TESTNET.v1RouterId} is still ${verifiedAllowance} < ${amountInRaw} after approval. Aborting swap to save gas.`,
+        );
+      }
     }
   }
 
-  const gas = 1_200_000n;
-  let functionName: string;
+  let functionName: 'swapExactETHForTokens' | 'swapExactTokensForETH' | 'swapExactTokensForTokens';
   let txHash: Hex;
+
   if (tokenIn === 'HBAR') {
     functionName = 'swapExactETHForTokens';
+    const args = [amountOutMin, route.path, traderEvm, deadline] as const;
+    const value = tinybarsToWeibars(amountInRaw);
+    const gas = await resolveSwapGasLimit(() =>
+      publicClient.estimateContractGas({
+        account: traderEvm,
+        address: router,
+        abi: SAUCERSWAP_V1_ROUTER_ABI,
+        functionName: 'swapExactETHForTokens',
+        args,
+        value,
+      }),
+    );
     txHash = await walletClient.writeContract({
       address: router,
       abi: SAUCERSWAP_V1_ROUTER_ABI,
       functionName: 'swapExactETHForTokens',
-      args: [amountOutMin, route.path, traderEvm, deadline],
-      value: tinybarsToWeibars(amountInRaw),
+      args,
+      value,
       gas,
     });
   } else if (tokenOut === 'HBAR') {
     functionName = 'swapExactTokensForETH';
+    const args = [amountInRaw, amountOutMin, route.path, traderEvm, deadline] as const;
+    const gas = await resolveSwapGasLimit(() =>
+      publicClient.estimateContractGas({
+        account: traderEvm,
+        address: router,
+        abi: SAUCERSWAP_V1_ROUTER_ABI,
+        functionName: 'swapExactTokensForETH',
+        args,
+      }),
+    );
     txHash = await walletClient.writeContract({
       address: router,
       abi: SAUCERSWAP_V1_ROUTER_ABI,
       functionName: 'swapExactTokensForETH',
-      args: [amountInRaw, amountOutMin, route.path, traderEvm, deadline],
+      args,
       gas,
     });
   } else {
     functionName = 'swapExactTokensForTokens';
+    const args = [amountInRaw, amountOutMin, route.path, traderEvm, deadline] as const;
+    const gas = await resolveSwapGasLimit(() =>
+      publicClient.estimateContractGas({
+        account: traderEvm,
+        address: router,
+        abi: SAUCERSWAP_V1_ROUTER_ABI,
+        functionName: 'swapExactTokensForTokens',
+        args,
+      }),
+    );
     txHash = await walletClient.writeContract({
       address: router,
       abi: SAUCERSWAP_V1_ROUTER_ABI,
       functionName: 'swapExactTokensForTokens',
-      args: [amountInRaw, amountOutMin, route.path, traderEvm, deadline],
+      args,
       gas,
     });
   }

@@ -6,6 +6,7 @@ import { type Address, formatUnits, isAddress } from 'viem';
 import { SEPOLIA_ENSV2_ADDRESSES } from '../ens/addresses';
 import { SAUCERSWAP_TESTNET } from '../hedera/config';
 
+export const MIN_INSTANT_TRADE_HBAR = 0.01;
 export const FIXED_INSTANT_TRADE_CAP_HBAR = 0.15;
 
 export const HEDERA_ASSET_SYMBOLS = ['HBAR', 'SAUCE', 'USDC', 'ETH', 'BTC'] as const;
@@ -94,6 +95,10 @@ export function isHederaAssetSymbol(value: unknown): value is HederaAssetSymbol 
 
 export function getTradableHederaTokens(): HederaAsset[] {
   return Object.values(HEDERA_ASSETS).filter((a) => a.tradableOnTestnet);
+}
+
+export function isTradableHederaSymbol(value: unknown): value is TradableHederaSymbol {
+  return value === 'HBAR' || value === 'SAUCE' || value === 'USDC';
 }
 
 export const VAULT_TOKEN_SYMBOLS = ['MockUSDC', 'MockWETH', 'MockWBTC', 'MockDAI'] as const;

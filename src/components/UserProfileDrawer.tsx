@@ -7,7 +7,7 @@ import { RefreshCw, UserRound, X } from 'lucide-react';
 import { formatRelative, formatTimestamp } from '@/lib/format';
 import { Button, ExtLink, HashChip, Pill, Skeleton, type Tone } from './ui/kit';
 
-interface UserProfile {
+export interface UserProfile {
   label: string;
   role: string;
   evmAddress: string;
@@ -40,12 +40,22 @@ function fmtBalance(v: string | undefined): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: n < 1 ? 6 : 4 });
 }
 
-export function UserProfileButton() {
+export function UserProfileButton({
+  initialProfile = null,
+}: {
+  initialProfile?: UserProfile | null;
+}) {
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(initialProfile);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialProfile) {
+      setProfile((prev) => prev ?? initialProfile);
+    }
+  }, [initialProfile]);
 
   const load = useCallback(async () => {
     setLoading(true);

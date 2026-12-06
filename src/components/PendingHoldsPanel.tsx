@@ -1,18 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, ChevronDown, ChevronUp, Clock, ShieldCheck } from 'lucide-react';
 import type { BloxchainTxRecordView } from '@/lib/bloxchain/operations';
-import type { RiskWatchDecisionLog, RiskWatchRunResult } from '@/lib/bloxchain/risk-watch';
-import { formatCountdown, formatRelative } from '@/lib/format';
+import type { DecisionLogEntry } from '@/lib/bloxchain/risk-toast-state';
+import type { RiskWatchDecisionLog } from '@/lib/bloxchain/risk-watch';
+import { formatHoldCountdownLabel, formatRelative, formatTimelockFraming } from '@/lib/format';
 import { Button, Card, ExtLink, Pill, cx, type Tone } from './ui/kit';
 
 const COLLAPSED_ROWS = 2;
-const WATCH_POLL_INTERVAL_MS = 15_000;
-
-interface DecisionLogEntry extends RiskWatchDecisionLog {
-  checkedAt: string;
-}
 
 const ACTION_TONE: Record<RiskWatchDecisionLog['action'], Tone> = {
   CANCELLED: 'down',
@@ -21,105 +17,42 @@ const ACTION_TONE: Record<RiskWatchDecisionLog['action'], Tone> = {
   MONITORING: 'neutral',
 };
 
+export interface SharedRiskWatchState {
+  watching: boolean;
+  watchError: string | null;
+  lastCheckedAt: string | null;
+  tickerSource: string | null;
+  decisionLog: DecisionLogEntry[];
+  settledIds: Record<string, boolean>;
+}
+
 export function PendingHoldsPanel({
   holds,
   vaultSymbols,
   riskEnsName,
+  timeLockPeriodSec,
   accountExplorerUrl,
-  onChanged,
+  riskWatch,
 }: {
   /** Pending timelock records (any vault token). */
   holds: BloxchainTxRecordView[];
   vaultSymbols: string[];
   riskEnsName: string;
+  timeLockPeriodSec?: string | number;
   accountExplorerUrl?: string;
-  onChanged?: () => void;
+  riskWatch: SharedRiskWatchState;
 }) {
   const [filter, setFilter] = useState<string>('All');
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [watching, setWatching] = useState(false);
-  const [watchError, setWatchError] = useState<string | null>(null);
-  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
-  const [tickerSource, setTickerSource] = useState<string | null>(null);
-  const [decisionLog, setDecisionLog] = useState<DecisionLogEntry[]>([]);
-  const [settledIds, setSettledIds] = useState<Record<string, boolean>>({});
-  const inFlightRef = useRef(false);
-  const onChangedRef = useRef(onChanged);
-  onChangedRef.current = onChanged;
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  const pending = holds.filter((h) => h.statusName === 'PENDING' && !settledIds[h.txId]);
-  const pendingCount = pending.length;
-
-  const runWatch = useCallback(async () => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    setWatching(true);
-    setWatchError(null);
-    try {
-      const res = await fetch('/api/risk/watch', {
-        method: 'POST',
-        cache: 'no-store',
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Autonomous risk check failed');
-      const result = data as RiskWatchRunResult;
-      setLastCheckedAt(result.checkedAt);
-      setTickerSource(result.tickerSource);
-
-      if (result.decisions.length > 0) {
-        const newlySettled: string[] = [];
-        setDecisionLog((prev) => {
-          const terminalHistory = prev.filter(
-            (e) => e.action === 'CANCELLED' || e.action === 'APPROVED',
-          );
-          const fresh = result.decisions.map((d) => {
-            if (d.action === 'CANCELLED' || d.action === 'APPROVED') {
-              newlySettled.push(d.holdId);
-            }
-            return { ...d, checkedAt: result.checkedAt };
-          });
-          // Keep newest evaluation per hold + retain terminal receipts cleanly
-          const freshKey = new Set(fresh.map((d) => `${d.holdId}:${d.action}`));
-          const merged = [
-            ...fresh,
-            ...terminalHistory.filter((d) => !freshKey.has(`${d.holdId}:${d.action}`)),
-          ];
-          return merged.slice(0, 12);
-        });
-
-        if (newlySettled.length > 0) {
-          setSettledIds((prev) => {
-            const next = { ...prev };
-            for (const id of newlySettled) next[id] = true;
-            return next;
-          });
-          onChangedRef.current?.();
-        }
-      }
-    } catch (err) {
-      setWatchError(err instanceof Error ? err.message : 'Risk watch check failed');
-    } finally {
-      inFlightRef.current = false;
-      setWatching(false);
-    }
-  }, []);
-
-  // Auto-poll /api/risk/watch every 15s while pending holds exist
-  useEffect(() => {
-    if (pendingCount === 0) return;
-    void runWatch();
-    const id = window.setInterval(() => {
-      void runWatch();
-    }, WATCH_POLL_INTERVAL_MS);
-    return () => window.clearInterval(id);
-  }, [pendingCount, runWatch]);
-
+  const timelock = formatTimelockFraming(timeLockPeriodSec);
+  const pending = holds.filter((h) => h.statusName === 'PENDING' && !riskWatch.settledIds[h.txId]);
   const countFor = (sym: string) =>
     sym === 'All' ? pending.length : pending.filter((h) => h.decodedTransfer?.tokenSymbol === sym).length;
   const visible = pending.filter((h) => filter === 'All' || h.decodedTransfer?.tokenSymbol === filter);
@@ -137,14 +70,22 @@ export function PendingHoldsPanel({
             <Pill tone="accent" className="font-mono text-[11px]">
               RISK AGENT · Autonomous
             </Pill>
+            <Pill tone={timelock.isShortDemo ? 'hold' : 'neutral'} className="font-mono text-[11px]">
+              {timelock.badgeText}
+            </Pill>
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-fg-3">
+
+          <p className="mt-2 max-w-2xl text-[12.5px] leading-relaxed text-fg-3">
+            {timelock.subtitle}
+          </p>
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12.5px] text-fg-3">
             <Pill tone={pending.length > 0 ? 'up' : 'neutral'} dot pulse={pending.length > 0}>
               Autonomous Risk Agent: Active
             </Pill>
             <span className="font-mono">
               {pending.length > 0
-                ? `${watching ? 'Scanning live tickers…' : 'Polling every 15s'}${tickerSource ? ` · ${tickerSource}` : ''}`
+                ? `${riskWatch.watching ? 'Scanning live tickers…' : 'Polling every 15s across all tabs'}${riskWatch.tickerSource ? ` · ${riskWatch.tickerSource}` : ''}`
                 : `Monitoring queued holds (${riskEnsName})`}
             </span>
           </div>
@@ -180,7 +121,9 @@ export function PendingHoldsPanel({
         ))}
       </div>
 
-      {watchError && <div className="mt-3 text-[13.5px] text-down-text">{watchError}</div>}
+      {riskWatch.watchError && (
+        <div className="mt-3 text-[13.5px] text-down-text">{riskWatch.watchError}</div>
+      )}
 
       {shown.length === 0 ? (
         <div className="mt-5 rounded-2xl border border-dashed border-white/10 p-5 text-center text-[14px] text-fg-3">
@@ -204,8 +147,10 @@ export function PendingHoldsPanel({
                     <span className="font-mono text-[13px] text-fg-3">txId #{h.txId}</span>
                   </div>
                   <div className="text-[13px] text-fg-3">
-                    Requested by <span className="font-mono text-fg-2">{h.requesterEnsName}</span> · releases in{' '}
-                    <span className="tnum font-mono text-hold-text">{formatCountdown(releaseMs, now)}</span>
+                    Requested by <span className="font-mono text-fg-2">{h.requesterEnsName}</span> ·{' '}
+                    <span className="tnum font-mono text-hold-text">
+                      {formatHoldCountdownLabel(releaseMs, now)}
+                    </span>
                     {accountExplorerUrl && (
                       <>
                         {' · '}
@@ -233,21 +178,21 @@ export function PendingHoldsPanel({
             <Activity className="h-3.5 w-3.5 text-accent" />
             Live Risk Watcher Decision Log
           </div>
-          {lastCheckedAt && (
+          {riskWatch.lastCheckedAt && (
             <span className="tnum font-mono text-[12px] text-fg-3">
-              Checked {formatRelative(new Date(lastCheckedAt).getTime(), now)}
+              Checked {formatRelative(new Date(riskWatch.lastCheckedAt).getTime(), now)}
             </span>
           )}
         </div>
 
-        {decisionLog.length === 0 ? (
+        {riskWatch.decisionLog.length === 0 ? (
           <p className="mt-2.5 text-[13px] text-fg-3">
             Deterministic rules active (crash &lt; -8%, volatility &gt; 12%, USDC &gt; 1% depeg, ≥ 3 hold velocity).
             Evaluates automatically when a hold is queued.
           </p>
         ) : (
           <ul className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
-            {decisionLog.map((d, idx) => (
+            {riskWatch.decisionLog.map((d, idx) => (
               <li
                 key={`${d.holdId}-${d.action}-${idx}`}
                 className="flex flex-wrap items-start justify-between gap-3 rounded-xl bg-white/[0.02] p-3 text-[13px] ring-1 ring-inset ring-white/[0.05]"

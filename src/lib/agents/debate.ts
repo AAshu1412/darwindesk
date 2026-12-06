@@ -8,9 +8,12 @@ import {
 import { getPublicEnsConfig, getUserWalletPrivateKey } from '../config/env';
 import { type DeskPolicy, FLEET_AGENTS, type FleetAgentId, ROGUE_CALLERS } from '../config/fleet';
 import {
+  FIXED_INSTANT_TRADE_CAP_HBAR,
   getSepoliaVaultTokens,
   HEDERA_ASSETS,
   type HederaAssetSymbol,
+  isTradableHederaSymbol,
+  MIN_INSTANT_TRADE_HBAR,
   type TradableHederaSymbol,
   type WhitelistedVaultSymbol,
 } from '../config/tokens';
@@ -100,9 +103,11 @@ export interface AutonomousRoundResult {
   votes: AgentDebateVote[];
   regimeRead: string;
   consensus: DeskConsensusDecision;
+  requestedAmountHbar?: number;
   trade: TradeDecision;
   hederaSwap: {
     executed: boolean;
+    pendingConfirmation?: boolean;
     error?: string;
     result?: SaucerSwapExecutionResult;
   };
@@ -168,6 +173,8 @@ export function formatRegimeSignal(regime: MarketRegime | undefined, catalyst: s
 export async function runAutonomousDeskRound(input?: {
   asset?: HederaAssetSymbol;
   mode?: RoundScenarioMode;
+  amountHbar?: number | string;
+  executeSwap?: boolean;
   vaultToken?: WhitelistedVaultSymbol;
   vaultAmount?: string;
   rogueTarget?: RogueTarget;
@@ -176,6 +183,15 @@ export async function runAutonomousDeskRound(input?: {
   const policy = getFixedDeskPolicy();
 
   const mode: RoundScenarioMode = input?.mode ?? 'normal';
+  let requestedAmountHbar: number | undefined;
+  if (mode === 'normal' && input?.amountHbar !== undefined) {
+    const parsedAmount =
+      typeof input.amountHbar === 'number' ? input.amountHbar : Number(String(input.amountHbar).trim());
+    if (!Number.isFinite(parsedAmount) || parsedAmount < MIN_INSTANT_TRADE_HBAR) {
+      throw new Error(`Trade amount must be at least ${MIN_INSTANT_TRADE_HBAR.toFixed(2)} HBAR.`);
+    }
+    requestedAmountHbar = parsedAmount;
+  }
   const vaultToken: WhitelistedVaultSymbol = input?.vaultToken ?? 'MockUSDC';
   const asset: HederaAssetSymbol =
     mode === 'oversized-hold' ? VAULT_INTEL_ASSET[vaultToken] : (input?.asset ?? 'HBAR');
@@ -260,7 +276,7 @@ export async function runAutonomousDeskRound(input?: {
     trade = decideTrade({
       asset,
       direction: consensus.direction,
-      notionalHbar: consensus.notionalHbar,
+      notionalHbar: requestedAmountHbar ?? consensus.notionalHbar,
       policy,
       inventory: { HBAR: hbar, SAUCE: sauce, USDC: usdc },
       pricesUsd: { HBAR: prices.HBAR.priceUsd, SAUCE: prices.SAUCE.priceUsd, USDC: prices.USDC.priceUsd },
@@ -275,10 +291,13 @@ export async function runAutonomousDeskRound(input?: {
   const activeLabels = Object.values(agentMetadata).map((m) => m.label);
   const pruneDecision = pickPruneCandidate(scores, policy, activeLabels);
 
-  // 6. Hedera swap (only on EXECUTE) runs alongside the Sepolia leg.
+  // 6. Hedera swap (only on EXECUTE; Scenario 1 two-step mode waits for explicit user confirmation).
   const runHederaLeg = async (): Promise<AutonomousRoundResult['hederaSwap']> => {
     if (trade.code !== 'EXECUTE' || !trade.tokenIn || !trade.tokenOut || !trade.amountIn) {
       return { executed: false };
+    }
+    if (input?.executeSwap === false) {
+      return { executed: false, pendingConfirmation: true };
     }
     try {
       const pk = (userRawKey.startsWith('0x') ? userRawKey : `0x${userRawKey}`) as `0x${string}`;
@@ -439,6 +458,7 @@ export async function runAutonomousDeskRound(input?: {
     votes,
     regimeRead,
     consensus,
+    requestedAmountHbar,
     trade,
     hederaSwap,
     vaultAction: sepoliaLeg.vaultAction,
@@ -447,4 +467,69 @@ export async function runAutonomousDeskRound(input?: {
     pruneDecision,
     hcsAudit,
   };
+}
+
+/**
+ * Step 2 execution for Scenario 1: after the user confirms the AI verdict,
+ * broadcast the exact approved SaucerSwap V1 swap from USER_WALLET.
+ */
+export async function executeApprovedDeskTrade(input: {
+  roundId?: string;
+  tokenIn: TradableHederaSymbol;
+  tokenOut: TradableHederaSymbol;
+  amountIn: string;
+  amountHbar?: number;
+}): Promise<{
+  roundId?: string;
+  executed: boolean;
+  result?: SaucerSwapExecutionResult;
+  error?: string;
+}> {
+  if (!isTradableHederaSymbol(input.tokenIn) || !isTradableHederaSymbol(input.tokenOut)) {
+    throw new Error('tokenIn and tokenOut must be tradable Hedera assets (HBAR, SAUCE, USDC).');
+  }
+  if (input.tokenIn === input.tokenOut) {
+    throw new Error('tokenIn and tokenOut must be distinct assets.');
+  }
+  const numericAmountIn = Number(input.amountIn);
+  if (!Number.isFinite(numericAmountIn) || numericAmountIn <= 0) {
+    throw new Error('amountIn must be a positive finite number.');
+  }
+  if (input.amountHbar !== undefined) {
+    if (!Number.isFinite(input.amountHbar) || input.amountHbar < MIN_INSTANT_TRADE_HBAR) {
+      throw new Error(`Trade amount must be at least ${MIN_INSTANT_TRADE_HBAR.toFixed(2)} HBAR.`);
+    }
+    if (input.amountHbar > FIXED_INSTANT_TRADE_CAP_HBAR + 1e-9) {
+      throw new Error(
+        `Trade size ${input.amountHbar.toFixed(3)} HBAR exceeds instant trade cap (${FIXED_INSTANT_TRADE_CAP_HBAR.toFixed(2)} HBAR). Route to Bloxchain Vault Hold instead.`,
+      );
+    }
+  } else if (input.tokenIn === 'HBAR') {
+    if (numericAmountIn < MIN_INSTANT_TRADE_HBAR) {
+      throw new Error(`Trade amount must be at least ${MIN_INSTANT_TRADE_HBAR.toFixed(2)} HBAR.`);
+    }
+    if (numericAmountIn > FIXED_INSTANT_TRADE_CAP_HBAR + 1e-9) {
+      throw new Error(
+        `Trade size ${numericAmountIn.toFixed(3)} HBAR exceeds instant trade cap (${FIXED_INSTANT_TRADE_CAP_HBAR.toFixed(2)} HBAR).`,
+      );
+    }
+  }
+
+  const userRawKey = getUserWalletPrivateKey();
+  const pk = (userRawKey.startsWith('0x') ? userRawKey : `0x${userRawKey}`) as `0x${string}`;
+  try {
+    const result = await executeSaucerSwap({
+      privateKey: pk,
+      tokenIn: input.tokenIn,
+      tokenOut: input.tokenOut,
+      amountIn: String(input.amountIn).trim(),
+    });
+    return { roundId: input.roundId, executed: true, result };
+  } catch (err) {
+    return {
+      roundId: input.roundId,
+      executed: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

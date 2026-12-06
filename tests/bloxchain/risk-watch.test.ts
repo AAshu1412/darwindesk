@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { Address, Hex } from 'viem';
 import type { BloxchainTxRecordView } from '../../src/lib/bloxchain/operations';
+import { reduceRiskWatchUpdate } from '../../src/lib/bloxchain/risk-toast-state';
 import {
   evaluatePendingHoldRules,
+  type RiskWatchRunResult,
   type RiskWatchTickerMap,
 } from '../../src/lib/bloxchain/risk-watch';
+import {
+  formatHoldCountdownLabel,
+  formatTimelockFraming,
+} from '../../src/lib/format';
 
 const USER = '0x6666666666666666666666666666666666666666' as Address;
 const TARGET = '0x240b0316df57887dbbe58b586508b19e633a14aa' as Address;
@@ -201,5 +207,90 @@ describe('Autonomous Risk Agent deterministic watcher rules', () => {
     });
     expect(res.action).toBe('APPROVE');
     expect(res.triggeredRules).toEqual([]);
+  });
+});
+
+describe('Timelock countdown & RiskToast state helpers', () => {
+  it('formats dynamic timelock framing cleanly for 90s demo vs 24h production', () => {
+    const short = formatTimelockFraming('90');
+    expect(short.isShortDemo).toBe(true);
+    expect(short.durationLabel).toBe('90s');
+    expect(short.badgeText).toBe('On-Chain Timelock: 90s Demo Mode (24h in Production)');
+
+    const prod = formatTimelockFraming('86400');
+    expect(prod.isShortDemo).toBe(false);
+    expect(prod.durationLabel).toBe('24h');
+    expect(prod.badgeText).toBe('On-Chain Timelock: 24h (Enforced by BasicAccount.sol)');
+
+    const now = 1_000_000_000;
+    expect(formatHoldCountdownLabel(now + 84_000, now)).toBe('01m 24s remaining');
+    expect(formatHoldCountdownLabel(now + (23 * 3600 + 59 * 60 + 12) * 1000, now)).toBe(
+      '23h 59m 12s remaining',
+    );
+    expect(formatHoldCountdownLabel(now - 1, now)).toBe(
+      'Timer expired — Risk Agent settling on-chain...',
+    );
+  });
+
+  it('emits deduplicated RiskToast events only on APPROVED / CANCELLED settlements', () => {
+    const baseResult: RiskWatchRunResult = {
+      checkedAt: '2026-12-06T07:00:00.000Z',
+      configured: true,
+      pendingCount: 2,
+      tickerSource: 'binance',
+      tickers: CALM_TICKERS,
+      decisions: [
+        {
+          holdId: '7',
+          tokenSymbol: 'MockWETH',
+          amount: '1',
+          action: 'CANCELLED',
+          reason: 'ETHUSDT 24h change -9.4% < -8%',
+          triggeredRules: ['ETH_24H_CRASH'],
+          metrics: { pendingCount: 2, releaseInSec: 86000 },
+          txHash: '0xabc',
+          explorerUrl: 'https://sepolia.etherscan.io/tx/0xabc',
+        },
+        {
+          holdId: '8',
+          tokenSymbol: 'MockUSDC',
+          amount: '50',
+          action: 'MONITORING',
+          reason: 'Healthy',
+          triggeredRules: [],
+          metrics: { pendingCount: 2, releaseInSec: 86000 },
+        },
+      ],
+    };
+
+    const first = reduceRiskWatchUpdate({
+      result: baseResult,
+      prevLog: [],
+      prevSettledIds: {},
+      seenToastKeys: {},
+      nowMs: 1_700_000_000_000,
+    });
+    expect(first.hasSettlement).toBe(true);
+    expect(first.newToasts).toHaveLength(1);
+    expect(first.newToasts[0]).toMatchObject({
+      action: 'CANCELLED',
+      holdId: '7',
+      tokenSymbol: 'MockWETH',
+      amount: '1',
+      explorerUrl: 'https://sepolia.etherscan.io/tx/0xabc',
+    });
+    expect(first.nextSettledIds['7']).toBe(true);
+    expect(first.nextSettledIds['8']).toBeUndefined();
+
+    // Duplicate poll with same txHash must NOT emit another toast
+    const second = reduceRiskWatchUpdate({
+      result: baseResult,
+      prevLog: first.nextLog,
+      prevSettledIds: first.nextSettledIds,
+      seenToastKeys: first.nextSeenToastKeys,
+      nowMs: 1_700_000_015_000,
+    });
+    expect(second.newToasts).toHaveLength(0);
+    expect(second.hasSettlement).toBe(false);
   });
 });

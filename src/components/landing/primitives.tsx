@@ -32,11 +32,13 @@ export function MagneticLink({
   children,
   className,
   strength = 0.28,
+  onClick,
 }: {
   href: string;
   children: ReactNode;
   className?: string;
   strength?: number;
+  onClick?: () => void;
 }) {
   const ref = useRef<HTMLAnchorElement>(null);
   const x = useMotionValue(0);
@@ -49,6 +51,7 @@ export function MagneticLink({
       <Link
         ref={ref}
         href={href}
+        onClick={onClick}
         onMouseMove={(e) => {
           const r = ref.current?.getBoundingClientRect();
           if (!r) return;

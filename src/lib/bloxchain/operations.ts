@@ -852,7 +852,10 @@ export async function approveHoldRequest(input: {
     readAs: actors.owner.address,
   });
 
-  const txRes = await riskGuard.approveTimeLockExecution(parsedTxId, { from: actors.risk.address });
+  const txRes = await riskGuard.approveTimeLockExecution(parsedTxId, {
+    from: actors.risk.address,
+    gas: 1_000_000n,
+  });
   await riskGuard.waitForTransactionAndAssertInner(txRes, { abi: ALL_ERROR_ABI });
 
   const record = await riskGuard.getTransaction(parsedTxId, actors.owner.address);

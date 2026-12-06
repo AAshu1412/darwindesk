@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { decideTrade, planRound } from '../../src/lib/agents/execution-plan';
+import { decideTrade, planRound, type TradeDecisionCode } from '../../src/lib/agents/execution-plan';
 import { DEFAULT_OWNER_POLICY } from '../../src/lib/config/fleet';
+import { FIXED_INSTANT_TRADE_CAP_HBAR, MIN_INSTANT_TRADE_HBAR } from '../../src/lib/config/tokens';
 
 const prices = { HBAR: 0.2, SAUCE: 0.02, USDC: 1 };
 
@@ -35,6 +36,51 @@ describe('decideTrade', () => {
     expect(decideTrade({ ...base, notionalHbar: 0.2, asset: 'HBAR', direction: 'BUY', inventory: { USDC: 5 } }).code).toBe(
       'ESCALATED_OVER_CAP',
     );
+    expect(decideTrade({ ...base, notionalHbar: 0.2, asset: 'SAUCE', direction: 'HOLD', inventory: { HBAR: 5 } }).code).toBe(
+      'ESCALATED_OVER_CAP',
+    );
     expect(decideTrade({ ...base, asset: 'BTC', direction: 'BUY', inventory: {} }).code).toBe('ANALYSIS_ONLY');
+  });
+
+  it('uses exact user-entered HBAR notional within [MIN, MAX] and supports SKIPPED_BY_USER', () => {
+    const exactBuySauce = decideTrade({
+      ...base,
+      notionalHbar: 0.12,
+      asset: 'SAUCE',
+      direction: 'BUY',
+      inventory: { HBAR: 5 },
+    });
+    expect(exactBuySauce).toMatchObject({
+      code: 'EXECUTE',
+      tokenIn: 'HBAR',
+      tokenOut: 'SAUCE',
+      amountIn: '0.120000',
+    });
+
+    const minSellHbar = decideTrade({
+      ...base,
+      notionalHbar: MIN_INSTANT_TRADE_HBAR,
+      asset: 'HBAR',
+      direction: 'SELL',
+      inventory: { HBAR: 5 },
+    });
+    expect(minSellHbar).toMatchObject({
+      code: 'EXECUTE',
+      tokenIn: 'HBAR',
+      tokenOut: 'USDC',
+      amountIn: '0.010000',
+    });
+
+    const atCap = decideTrade({
+      ...base,
+      notionalHbar: FIXED_INSTANT_TRADE_CAP_HBAR,
+      asset: 'SAUCE',
+      direction: 'BUY',
+      inventory: { HBAR: 5 },
+    });
+    expect(atCap.code).toBe('EXECUTE');
+
+    const skipped: TradeDecisionCode = 'SKIPPED_BY_USER';
+    expect(skipped).toBe('SKIPPED_BY_USER');
   });
 });

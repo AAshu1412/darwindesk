@@ -34,7 +34,8 @@ export type TradeDecisionCode =
   | 'HOLD_CONSENSUS'
   | 'HOLD_NO_INVENTORY'
   | 'ESCALATED_OVER_CAP'
-  | 'ANALYSIS_ONLY';
+  | 'ANALYSIS_ONLY'
+  | 'SKIPPED_BY_USER';
 
 export interface TradeDecision {
   code: TradeDecisionCode;
@@ -67,17 +68,17 @@ export function decideTrade(params: {
       reason: `${asset} is analysis-only on Hedera Testnet: no liquid pool, zero DEX swap executed.`,
     };
   }
+  if (notionalHbar > policy.maxInstantTradeHbar + 1e-9) {
+    return {
+      code: 'ESCALATED_OVER_CAP',
+      reason: `Trade size ${notionalHbar.toFixed(3)} HBAR exceeds instant trade cap ${policy.maxInstantTradeHbar.toFixed(2)} HBAR: escalate to a Bloxchain vault hold.`,
+    };
+  }
   if (direction === 'HOLD') {
     return { code: 'HOLD_CONSENSUS', reason: `Consensus is HOLD on ${asset}: no swap executed.` };
   }
   if (!(notionalHbar > 0)) {
     return { code: 'HOLD_CONSENSUS', reason: `Consensus size is 0 HBAR: no swap executed.` };
-  }
-  if (notionalHbar > policy.maxInstantTradeHbar + 1e-9) {
-    return {
-      code: 'ESCALATED_OVER_CAP',
-      reason: `Consensus size ${notionalHbar.toFixed(3)} HBAR exceeds owner cap ${policy.maxInstantTradeHbar.toFixed(2)} HBAR: escalate to a Bloxchain vault hold.`,
-    };
   }
 
   const tokenIn: TradableHederaSymbol = direction === 'BUY' ? meta.quoteSymbol : (asset as TradableHederaSymbol);

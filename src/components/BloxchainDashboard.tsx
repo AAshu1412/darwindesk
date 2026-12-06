@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -23,7 +23,8 @@ import type {
 import { type FleetAgentId, ROGUE_CALLERS } from '@/lib/config/fleet';
 import type { WhitelistedVaultSymbol } from '@/lib/config/tokens';
 import { sepoliaAddressUrl } from '@/lib/ens/addresses';
-import { PendingHoldsPanel } from './PendingHoldsPanel';
+import { PendingHoldsPanel, type SharedRiskWatchState } from './PendingHoldsPanel';
+import { formatTimelockFraming } from '@/lib/format';
 import { ActionCard } from './ui/ActionCard';
 import {
   Button,
@@ -73,37 +74,31 @@ function titleCase(s: string): string {
 
 const AMOUNT_HINT = 'font-mono text-[13.5px] text-fg-3';
 
-export function BloxchainDashboard() {
-  const [state, setState] = useState<BloxchainTreasuryState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function BloxchainDashboard({
+  treasury,
+  loading,
+  error: parentError,
+  onRefresh,
+  riskWatch,
+}: {
+  treasury: BloxchainTreasuryState | null;
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => Promise<void> | void;
+  riskWatch: SharedRiskWatchState;
+}) {
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [allowedToken, setAllowedToken] = useState<WhitelistedVaultSymbol>('MockUSDC');
   const [allowedAmount, setAllowedAmount] = useState('0.1');
   const [banner, setBanner] = useState<ActionResultBanner | null>(null);
 
-  const loadState = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch('/api/bloxchain/state', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load Bloxchain state');
-      setState(data as BloxchainTreasuryState);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Sepolia Bloxchain state');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadState();
-  }, [loadState]);
+  const state = treasury;
+  const error = actionError ?? parentError;
 
   async function runAllowedTrade() {
     setBusyAction('allowed');
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch('/api/bloxchain/allowed', {
         method: 'POST',
@@ -113,9 +108,9 @@ export function BloxchainDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Allowed trade failed');
       setBanner({ kind: 'allowed', data: data as AllowedTradeResult });
-      await loadState();
+      await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Allowed trade execution failed');
+      setActionError(err instanceof Error ? err.message : 'Allowed trade execution failed');
     } finally {
       setBusyAction(null);
     }
@@ -123,7 +118,7 @@ export function BloxchainDashboard() {
 
   async function runRejectProof(mode: RejectionDemoMode, caller?: FleetAgentId) {
     setBusyAction(`reject:${mode}:${caller ?? ''}`);
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch('/api/bloxchain/reject', {
         method: 'POST',
@@ -133,15 +128,16 @@ export function BloxchainDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Rejection proof failed');
       setBanner({ kind: 'rejected', data: data as RejectedActionProof });
-      await loadState();
+      await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Rejection proof failed');
+      setActionError(err instanceof Error ? err.message : 'Rejection proof failed');
     } finally {
       setBusyAction(null);
     }
   }
 
   const periodSec = toNumber(state?.timeLockPeriodSec);
+  const timelock = formatTimelockFraming(state?.timeLockPeriodSec);
   const ledgerParts: SegmentPart[] = (() => {
     if (!state) return [];
     const counts = new Map<string, number>();
@@ -163,12 +159,12 @@ export function BloxchainDashboard() {
           <>
             Shared institutional treasury inside an official Bloxchain <Code>BasicAccount</Code> clone
             enforcing EIP-712 risk-officer cosigning, broadcaster relay, a MockUSDC / MockWETH / MockWBTC
-            target allowlist, and a 24h timelock review queue fed by USER_WALLET (DESK_REQUESTER).
+            target allowlist, and a {timelock.durationLabel} timelock review queue fed by USER_WALLET (DESK_REQUESTER).
           </>
         }
         actions={
           <Button
-            onClick={() => void loadState()}
+            onClick={() => void onRefresh()}
             disabled={loading || busyAction !== null}
             busy={loading}
             icon={<RefreshCw className="h-4 w-4" />}
@@ -480,8 +476,9 @@ export function BloxchainDashboard() {
               holds={state.pendingTransactions}
               vaultSymbols={state.vaultBalances.map((b) => b.symbol)}
               riskEnsName={state.actors.risk.ensName}
+              timeLockPeriodSec={state.timeLockPeriodSec}
               accountExplorerUrl={state.accountExplorerUrl}
-              onChanged={() => void loadState()}
+              riskWatch={riskWatch}
             />
           </Reveal>
 

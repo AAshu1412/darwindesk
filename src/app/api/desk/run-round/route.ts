@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { type RogueTarget, runAutonomousDeskRound } from '@/lib/agents/debate';
 import type { RoundScenarioMode } from '@/lib/agents/llm';
 import { DEFAULT_OWNER_POLICY, ROGUE_CALLERS } from '@/lib/config/fleet';
-import { isHederaAssetSymbol, isWhitelistedVaultSymbol } from '@/lib/config/tokens';
+import { isHederaAssetSymbol, isWhitelistedVaultSymbol, MIN_INSTANT_TRADE_HBAR } from '@/lib/config/tokens';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -16,6 +16,8 @@ export async function POST(req: NextRequest) {
     const body = (await req.json().catch(() => ({}))) as {
       asset?: unknown;
       mode?: unknown;
+      amountHbar?: unknown;
+      executeSwap?: unknown;
       vaultToken?: unknown;
       vaultAmount?: unknown;
       rogueTarget?: unknown;
@@ -28,6 +30,20 @@ export async function POST(req: NextRequest) {
     if (!isHederaAssetSymbol(asset)) {
       return NextResponse.json({ error: `Unsupported asset: ${String(asset)}` }, { status: 400 });
     }
+
+    let amountHbar: number | undefined;
+    if (mode === 'normal' && body.amountHbar !== undefined) {
+      const n = Number(body.amountHbar);
+      if (!Number.isFinite(n) || n < MIN_INSTANT_TRADE_HBAR) {
+        return NextResponse.json(
+          { error: `amountHbar must be at least ${MIN_INSTANT_TRADE_HBAR.toFixed(2)} HBAR` },
+          { status: 400 },
+        );
+      }
+      amountHbar = n;
+    }
+
+    const executeSwap = body.executeSwap === undefined ? true : body.executeSwap !== false;
 
     let vaultToken;
     let vaultAmount: string | undefined;
@@ -65,7 +81,15 @@ export async function POST(req: NextRequest) {
       rogueTarget = t as RogueTarget;
     }
 
-    const result = await runAutonomousDeskRound({ asset, mode, vaultToken, vaultAmount, rogueTarget });
+    const result = await runAutonomousDeskRound({
+      asset,
+      mode,
+      amountHbar,
+      executeSwap,
+      vaultToken,
+      vaultAmount,
+      rogueTarget,
+    });
     return NextResponse.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Autonomous multi-agent round failed';

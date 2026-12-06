@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { clearBriefingDismissal } from '../LaunchBriefing';
 import { Ambient, BrandLink, BrandMark } from '../ui/Brand';
 import { cx } from '../ui/kit';
 import { Glyph, type GlyphKind } from '../ui/viz';
@@ -123,6 +124,7 @@ function Nav() {
         </div>
         <Link
           href="/app"
+          onClick={clearBriefingDismissal}
           className="group/cta inline-flex items-center gap-1.5 rounded-full bg-fg px-4 py-2 text-[14.5px] font-medium text-canvas transition-[background-color,transform] duration-300 hover:bg-white active:scale-[0.97]"
         >
           Launch desk
@@ -291,6 +293,7 @@ function Hero() {
           >
             <MagneticLink
               href="/app"
+              onClick={clearBriefingDismissal}
               className="group/cta inline-flex h-14 items-center gap-2.5 rounded-full bg-fg px-8 text-[16px] font-medium text-canvas shadow-[0_10px_40px_-10px_rgb(255_255_255/0.45)] transition-colors hover:bg-white"
             >
               Launch the desk
@@ -883,6 +886,7 @@ function FinalCta() {
       >
         <MagneticLink
           href="/app"
+          onClick={clearBriefingDismissal}
           className="group/cta inline-flex h-16 items-center gap-3 rounded-full bg-fg px-10 text-[17px] font-medium text-canvas shadow-[0_10px_60px_-10px_rgb(255_255_255/0.5)] transition-colors hover:bg-white"
         >
           Launch the desk
@@ -901,7 +905,11 @@ function Footer() {
         <p className="text-[14px] text-fg-3">
           Evolutionary multi-agent DeFi desk · Hedera Testnet · ENSv2 &amp; Bloxchain on Sepolia
         </p>
-        <Link href="/app" className="text-[14.5px] text-fg-2 transition-colors hover:text-fg">
+        <Link
+          href="/app"
+          onClick={clearBriefingDismissal}
+          className="text-[14.5px] text-fg-2 transition-colors hover:text-fg"
+        >
           Open the desk →
         </Link>
       </div>

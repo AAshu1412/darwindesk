@@ -33,6 +33,7 @@ import {
   getSepoliaVaultTokens,
   HEDERA_ASSET_SYMBOLS,
   HEDERA_ASSETS,
+  MIN_INSTANT_TRADE_HBAR,
   type HederaAssetSymbol,
   type WhitelistedVaultSymbol,
 } from '@/lib/config/tokens';
@@ -61,6 +62,8 @@ import {
   type Tone,
 } from './ui/kit';
 import { formatConsensusTime, formatUsd, toNumber } from './ui/format';
+import { formatTimelockFraming } from '@/lib/format';
+import type { SharedRiskWatchState } from './PendingHoldsPanel';
 import {
   AgentAvatar,
   AnimatedNumber,
@@ -75,7 +78,7 @@ import {
 } from './ui/viz';
 import { AGENT_ROLES, ROLE_IDENTITY, roleIdentity } from './ui/roles';
 
-interface HederaStateResponse {
+export interface HederaStateResponse {
   network: string;
   chainId: number;
   hcsTopicId: string | null;
@@ -108,7 +111,7 @@ const SCENARIO_OPTIONS: Array<{
   {
     id: 'oversized-hold',
     label: 'Oversized Trade → Bloxchain Hold',
-    subtitle: 'Vault token request · USER_WALLET executeWithTimeLock · 24h hold, no swap',
+    subtitle: 'Vault token request · USER_WALLET executeWithTimeLock · on-chain timelock hold, no swap',
     tone: 'hold',
   },
   {
@@ -124,7 +127,7 @@ const VAULT_TOKENS: WhitelistedVaultSymbol[] = ['MockUSDC', 'MockWETH', 'MockWBT
 type RogueChoice = 'mockdai' | FleetAgentId;
 
 const PIPELINE_BY_MODE: Record<RoundScenarioMode, string[]> = {
-  normal: ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'Honest inventory check + SaucerSwap', 'ENSv2 Signal/PnL + HCS'],
+  normal: ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'Inventory check + User confirm', 'ENSv2 Signal/PnL + HCS'],
   'oversized-hold': ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'USER_WALLET executeWithTimeLock', 'ENSv2 Signal + HCS'],
   'rogue-block': ['Blocky402 x402 Signal', '4-Agent LLM Debate', 'Guardrail revert on Sepolia', 'ENSv2 Signal + HCS'],
 };
@@ -135,6 +138,7 @@ const TRADE_LABEL: Record<TradeDecisionCode, string> = {
   HOLD_NO_INVENTORY: 'Halted · no inventory',
   ESCALATED_OVER_CAP: 'Escalated',
   ANALYSIS_ONLY: 'Analysis only',
+  SKIPPED_BY_USER: 'Skipped by user',
 };
 
 function stanceTone(stance: 'BUY' | 'SELL' | 'HOLD'): Tone {
@@ -147,7 +151,11 @@ function roundHeadline(round: AutonomousRoundResult): { label: string; tone: Ton
   if (round.mode === 'oversized-hold') return { label: 'Timelock hold', tone: 'hold' };
   if (round.mode === 'rogue-block') return { label: 'Rejected', tone: 'down' };
   const code = round.trade.code;
-  const tone: Tone = code === 'EXECUTE' ? 'up' : code === 'ANALYSIS_ONLY' ? 'accent' : 'hold';
+  if (code === 'EXECUTE' && round.hederaSwap.pendingConfirmation && !round.hederaSwap.executed) {
+    return { label: 'Confirm trade', tone: 'hold' };
+  }
+  const tone: Tone =
+    code === 'EXECUTE' ? 'up' : code === 'ANALYSIS_ONLY' ? 'accent' : code === 'SKIPPED_BY_USER' ? 'neutral' : 'hold';
   return { label: TRADE_LABEL[code], tone };
 }
 
@@ -282,28 +290,39 @@ function ReceiptStep({
 
 export function TradingDesk({
   fleetSnapshot,
+  treasury,
+  onRefreshTreasury,
+  initialHederaState = null,
+  riskWatch,
   onOpenEnsTab,
   onOpenBloxchainTab,
 }: {
   fleetSnapshot: FleetSnapshot | null;
+  treasury: BloxchainTreasuryState | null;
+  onRefreshTreasury: () => Promise<void> | void;
+  initialHederaState?: HederaStateResponse | null;
+  riskWatch: SharedRiskWatchState;
   onOpenEnsTab: () => void;
   onOpenBloxchainTab: () => void;
 }) {
-  const [hederaState, setHederaState] = useState<HederaStateResponse | null>(null);
-  const [loadingState, setLoadingState] = useState(true);
+  const [hederaState, setHederaState] = useState<HederaStateResponse | null>(initialHederaState);
+  const [loadingState, setLoadingState] = useState(!initialHederaState);
   const [stateError, setStateError] = useState<string | null>(null);
 
   const [selectedAsset, setSelectedAsset] = useState<HederaAssetSymbol>('HBAR');
   const [selectedMode, setSelectedMode] = useState<RoundScenarioMode>('normal');
+  const [tradeAmountHbar, setTradeAmountHbar] = useState('0.10');
   const [vaultToken, setVaultToken] = useState<WhitelistedVaultSymbol>('MockUSDC');
   const [vaultAmount, setVaultAmount] = useState(getSepoliaVaultTokens().MockUSDC.defaultOversizedAmount);
   const [rogueTarget, setRogueTarget] = useState<RogueChoice>('mockdai');
   const instantCapHbar = FIXED_INSTANT_TRADE_CAP_HBAR;
   const vaultAutoHoldThreshold = DEFAULT_OWNER_POLICY.vaultAutoHoldThreshold;
-  const [treasury, setTreasury] = useState<BloxchainTreasuryState | null>(null);
+  const timelock = formatTimelockFraming(treasury?.timeLockPeriodSec);
 
   const [runningRound, setRunningRound] = useState(false);
   const [roundError, setRoundError] = useState<string | null>(null);
+  const [executingSwap, setExecutingSwap] = useState(false);
+  const [swapExecError, setSwapExecError] = useState<string | null>(null);
   const [lastRound, setLastRound] = useState<AutonomousRoundResult | null>(null);
   const [evolution, setEvolution] = useState<{
     stage: 'idle' | 'pruning' | 'spawning' | 'done' | 'error';
@@ -312,16 +331,14 @@ export function TradingDesk({
     error?: string;
   }>({ stage: 'idle', links: [] });
   const syncTimerRef = useRef<number | null>(null);
+  const initialHederaLoadedRef = useRef(Boolean(initialHederaState));
 
-  const loadTreasury = useCallback(async () => {
-    try {
-      const res = await fetch('/api/bloxchain/state', { cache: 'no-store' });
-      const data = await res.json();
-      if (res.ok) setTreasury(data as BloxchainTreasuryState);
-    } catch {
-      // Holds panel simply stays empty.
+  useEffect(() => {
+    if (initialHederaState) {
+      setHederaState((prev) => prev ?? initialHederaState);
+      setLoadingState(false);
     }
-  }, []);
+  }, [initialHederaState]);
 
   /** Auto-evolution as two follow-up calls so each fits the 60s function limit. */
   async function runEvolution(pruneLabel: string) {
@@ -387,20 +404,23 @@ export function TradingDesk({
   }, []);
 
   useEffect(() => {
-    void loadHederaState();
-    void loadTreasury();
+    if (!initialHederaLoadedRef.current) {
+      initialHederaLoadedRef.current = true;
+      void loadHederaState();
+    }
     return () => {
       if (syncTimerRef.current !== null) {
         window.clearTimeout(syncTimerRef.current);
       }
     };
-  }, [loadHederaState, loadTreasury]);
+  }, [loadHederaState]);
 
   async function handleRunAutonomousRound() {
     setRunningRound(true);
     setRoundError(null);
+    setSwapExecError(null);
     try {
-      const res = await fetch('/api/desk/run-round', {
+      const res = await fetch('/api/agents/run-round', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
@@ -408,7 +428,14 @@ export function TradingDesk({
             ? { mode: selectedMode, vaultToken, vaultAmount }
             : selectedMode === 'rogue-block'
               ? { mode: selectedMode, asset: selectedAsset, rogueTarget }
-              : { mode: selectedMode, asset: selectedAsset },
+              : analysisOnly
+                ? { mode: selectedMode, asset: selectedAsset, executeSwap: false }
+                : {
+                    mode: selectedMode,
+                    asset: selectedAsset,
+                    amountHbar: Number(tradeAmountHbar),
+                    executeSwap: false,
+                  },
         ),
       });
       const data = await res.json();
@@ -418,7 +445,7 @@ export function TradingDesk({
       const round = data as AutonomousRoundResult;
       setLastRound(round);
       setEvolution({ stage: 'idle', links: [] });
-      if (round.mode === 'oversized-hold') void loadTreasury();
+      if (round.mode === 'oversized-hold') void onRefreshTreasury();
       if (round.pruneDecision) void runEvolution(round.pruneDecision.label);
 
       // Optimistically prepend newly submitted HCS audit record before Mirror Node finishes indexing
@@ -474,6 +501,78 @@ export function TradingDesk({
     }
   }
 
+  async function handleConfirmExecuteSwap() {
+    if (
+      !lastRound ||
+      !lastRound.trade.tokenIn ||
+      !lastRound.trade.tokenOut ||
+      !lastRound.trade.amountIn
+    ) {
+      return;
+    }
+    const targetRoundId = lastRound.roundId;
+    setExecutingSwap(true);
+    setSwapExecError(null);
+    try {
+      const res = await fetch('/api/agents/execute-trade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roundId: targetRoundId,
+          tokenIn: lastRound.trade.tokenIn,
+          tokenOut: lastRound.trade.tokenOut,
+          amountIn: lastRound.trade.amountIn,
+          amountHbar: lastRound.requestedAmountHbar ?? lastRound.consensus.notionalHbar,
+        }),
+      });
+      const data = (await res.json()) as {
+        executed?: boolean;
+        result?: AutonomousRoundResult['hederaSwap']['result'];
+        error?: string;
+      };
+      if (!res.ok || !data.executed || !data.result) {
+        throw new Error(data.error || 'SaucerSwap execution failed');
+      }
+      setLastRound((prev) =>
+        prev && prev.roundId === targetRoundId
+          ? {
+              ...prev,
+              hederaSwap: {
+                executed: true,
+                pendingConfirmation: false,
+                result: data.result,
+              },
+            }
+          : prev,
+      );
+      void loadHederaState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SaucerSwap execution failed';
+      setSwapExecError(msg);
+    } finally {
+      setExecutingSwap(false);
+    }
+  }
+
+  function handleSkipSwap() {
+    setSwapExecError(null);
+    setLastRound((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        trade: {
+          ...prev.trade,
+          code: 'SKIPPED_BY_USER',
+          reason: `User skipped SaucerSwap V1 ${prev.consensus.direction} execution after AI consensus on ${prev.asset}. No swap sent.`,
+        },
+        hederaSwap: {
+          executed: false,
+          pendingConfirmation: false,
+        },
+      };
+    });
+  }
+
   const activeIntel = lastRound?.intelligence ?? hederaState?.intelligence ?? null;
   const activePool = lastRound?.poolQuote ?? hederaState?.poolQuote ?? null;
   const ensAgents = fleetSnapshot?.agents ?? [];
@@ -483,6 +582,10 @@ export function TradingDesk({
   const quote = activeIntel ? activeIntel.prices[selectedAsset] : null;
   const otherAssets = ASSETS.filter((a) => a !== selectedAsset);
   const analysisOnly = Boolean(HEDERA_ASSETS[selectedAsset].analysisOnly);
+  const tradeAmountNum = Number(tradeAmountHbar);
+  const tradeAmountInvalid =
+    !Number.isFinite(tradeAmountNum) || tradeAmountNum < MIN_INSTANT_TRADE_HBAR;
+  const tradeAmountOverCap = !tradeAmountInvalid && tradeAmountNum > instantCapHbar + 1e-9;
   const vaultBalance = treasury?.vaultBalances.find((b) => b.symbol === vaultToken)?.balance;
   const vaultAmountNum = Number(vaultAmount);
   const vaultAmountInvalid =
@@ -782,18 +885,54 @@ export function TradingDesk({
                     onChange={setSelectedAsset}
                     options={ASSETS.map((a) => ({ value: a, label: a }))}
                   />
-                  <div className="mt-4 text-[13.5px] leading-relaxed text-fg-2">
-                    {analysisOnly ? (
-                      ANALYSIS_ONLY_NOTICE
-                    ) : (
-                      <>
-                        BUY spends <span className="font-mono">{HEDERA_ASSETS[selectedAsset].quoteSymbol}</span>, SELL spends{' '}
-                        <span className="font-mono">{selectedAsset}</span>. No inventory → the round halts with{' '}
-                        <span className="font-mono">HOLD_NO_INVENTORY</span>. Above the{' '}
-                        <span className="font-mono">{instantCapHbar.toFixed(2)} HBAR</span> cap it escalates.
-                      </>
-                    )}
-                  </div>
+                  {analysisOnly ? (
+                    <Notice tone="hold" className="mt-4" icon={<AlertTriangle className="h-4 w-4" />}>
+                      {ANALYSIS_ONLY_NOTICE}
+                    </Notice>
+                  ) : (
+                    <>
+                      <div className="mt-5">
+                        <label htmlFor="trade-amount-hbar" className="block text-[13.5px] font-medium text-fg-2">
+                          Trade amount (HBAR notional)
+                        </label>
+                        <div className="relative mt-1.5">
+                          <TextInput
+                            id="trade-amount-hbar"
+                            type="number"
+                            inputMode="decimal"
+                            min={MIN_INSTANT_TRADE_HBAR}
+                            step="0.01"
+                            value={tradeAmountHbar}
+                            onChange={(e) => setTradeAmountHbar(e.target.value)}
+                            aria-invalid={tradeAmountInvalid}
+                            className="pr-16 font-mono"
+                          />
+                          <span className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center font-mono text-[12.5px] text-fg-3">
+                            HBAR
+                          </span>
+                        </div>
+                        <p className="mt-2 text-[12.5px] leading-relaxed text-fg-3">
+                          Min: {MIN_INSTANT_TRADE_HBAR.toFixed(2)} HBAR · Max Instant Trade: {instantCapHbar.toFixed(2)}{' '}
+                          HBAR · &gt; {instantCapHbar.toFixed(2)} HBAR escalates to Bloxchain Vault Hold
+                        </p>
+                        {tradeAmountInvalid && (
+                          <div className={cx('mt-1.5 text-[13px]', TONE_TEXT.down)}>
+                            Enter at least {MIN_INSTANT_TRADE_HBAR.toFixed(2)} HBAR.
+                          </div>
+                        )}
+                        {tradeAmountOverCap && (
+                          <div className={cx('mt-1.5 text-[13px]', TONE_TEXT.hold)}>
+                            Above {instantCapHbar.toFixed(2)} HBAR — round will escalate as ESCALATED_OVER_CAP.
+                          </div>
+                        )}
+                      </div>
+                      <div className="mt-3 text-[13.5px] leading-relaxed text-fg-2">
+                        BUY spends <span className="font-mono">{HEDERA_ASSETS[selectedAsset].quoteSymbol}</span>, SELL
+                        spends <span className="font-mono">{selectedAsset}</span>. No inventory → the round halts with{' '}
+                        <span className="font-mono">HOLD_NO_INVENTORY</span>.
+                      </div>
+                    </>
+                  )}
                 </>
               )}
 
@@ -813,13 +952,16 @@ export function TradingDesk({
                     }}
                     options={VAULT_TOKENS.map((t) => ({ value: t, label: t }))}
                   />
-                  <div className="mt-3">
+                  <div className="mt-3 flex flex-wrap gap-2">
                     <Pill tone="neutral">
                       Vault balance · {vaultBalance !== undefined ? `${Number(vaultBalance).toLocaleString('en-US', { maximumFractionDigits: 6 })} ${vaultToken}` : '…'}
                     </Pill>
+                    <Pill tone={timelock.isShortDemo ? 'hold' : 'neutral'} className="font-mono text-[11px]">
+                      {timelock.badgeText}
+                    </Pill>
                   </div>
                   <label htmlFor="vault-amount" className="mt-5 block text-[13.5px] text-fg-2">
-                    Amount (≥ {vaultAutoHoldThreshold} auto-holds for 24h)
+                    Amount (≥ {vaultAutoHoldThreshold} auto-holds for {timelock.durationLabel})
                   </label>
                   <TextInput
                     id="vault-amount"
@@ -829,6 +971,9 @@ export function TradingDesk({
                     onChange={(e) => setVaultAmount(e.target.value)}
                     aria-invalid={vaultAmountInvalid}
                   />
+                  <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">
+                    {timelock.subtitle}
+                  </p>
                   {vaultAmountInvalid && (
                     <div className="mt-1.5 text-[13px] text-down-text">
                       Enter at least {vaultAutoHoldThreshold}; smaller transfers use the Tab 3 allowed meta-tx.
@@ -944,7 +1089,11 @@ export function TradingDesk({
                   size="lg"
                   className="w-full"
                   onClick={() => void handleRunAutonomousRound()}
-                  disabled={runningRound || (selectedMode === 'oversized-hold' && vaultAmountInvalid)}
+                  disabled={
+                    runningRound ||
+                    (selectedMode === 'oversized-hold' && vaultAmountInvalid) ||
+                    (selectedMode === 'normal' && !analysisOnly && tradeAmountInvalid)
+                  }
                   busy={runningRound}
                   icon={<Play className="h-4 w-4 fill-current" />}
                 >
@@ -1021,10 +1170,10 @@ export function TradingDesk({
                     }
                   />
                   <StatTile
-                    label="Consensus size"
+                    label={lastRound.requestedAmountHbar !== undefined ? 'Trade size' : 'Consensus size'}
                     value={
                       <AnimatedNumber
-                        value={lastRound.consensus.notionalHbar}
+                        value={lastRound.requestedAmountHbar ?? lastRound.consensus.notionalHbar}
                         format={(n) => n.toLocaleString('en-US', { maximumFractionDigits: 3 })}
                       />
                     }
@@ -1035,6 +1184,50 @@ export function TradingDesk({
                 <div className="mt-3 rounded-xl bg-white/[0.03] px-3.5 py-2.5 font-mono text-[13px] text-fg-2 ring-1 ring-inset ring-white/[0.05]">
                   {lastRound.regimeRead}
                 </div>
+                {lastRound.mode === 'normal' &&
+                  lastRound.trade.code === 'EXECUTE' &&
+                  lastRound.hederaSwap.pendingConfirmation &&
+                  !lastRound.hederaSwap.executed && (
+                    <Notice tone="hold" className="mt-5" title="User confirmation required">
+                      <p>
+                        AI Consensus recommends{' '}
+                        <strong className="text-fg">
+                          {lastRound.consensus.direction}{' '}
+                          {formatSwapNumber(String(lastRound.requestedAmountHbar ?? lastRound.consensus.notionalHbar))}{' '}
+                          HBAR of {lastRound.asset}
+                        </strong>{' '}
+                        ({formatSwapNumber(lastRound.trade.amountIn ?? '0')} {lastRound.trade.tokenIn} →{' '}
+                        {lastRound.trade.tokenOut}). Do you want to continue and execute this swap on SaucerSwap V1 from{' '}
+                        <Code>USER_WALLET</Code>?
+                      </p>
+                      {swapExecError && (
+                        <div className={cx('mt-2 text-[13px]', TONE_TEXT.down)}>{swapExecError}</div>
+                      )}
+                      <div className="mt-3.5 flex flex-wrap gap-2.5">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => void handleConfirmExecuteSwap()}
+                          disabled={executingSwap}
+                          busy={executingSwap}
+                          icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
+                        >
+                          {executingSwap
+                            ? 'Executing swap…'
+                            : `Confirm & Execute ${lastRound.consensus.direction}`}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={handleSkipSwap}
+                          disabled={executingSwap}
+                          icon={<X className="h-3.5 w-3.5" />}
+                        >
+                          Cancel / Skip Trade
+                        </Button>
+                      </div>
+                    </Notice>
+                  )}
                 {lastRound.trade.code === 'ESCALATED_OVER_CAP' && (
                   <Button
                     size="sm"
@@ -1193,6 +1386,11 @@ export function TradingDesk({
                   </>
                 ) : lastRound.hederaSwap.error ? (
                   <FailureDetail message={lastRound.hederaSwap.error} />
+                ) : lastRound.hederaSwap.pendingConfirmation ? (
+                  <div>
+                    Awaiting user confirmation ({formatSwapNumber(lastRound.trade.amountIn ?? '0')}{' '}
+                    {lastRound.trade.tokenIn} → {lastRound.trade.tokenOut})
+                  </div>
                 ) : (
                   <div>{lastRound.trade.reason}</div>
                 )}
@@ -1327,8 +1525,9 @@ export function TradingDesk({
           holds={treasury?.pendingTransactions ?? []}
           vaultSymbols={treasury?.vaultBalances.map((b) => b.symbol) ?? VAULT_TOKENS}
           riskEnsName={treasury?.actors.risk.ensName ?? 'risk.darwindesk.eth'}
+          timeLockPeriodSec={treasury?.timeLockPeriodSec}
           accountExplorerUrl={treasury?.accountExplorerUrl}
-          onChanged={() => void loadTreasury()}
+          riskWatch={riskWatch}
         />
       </Reveal>
 

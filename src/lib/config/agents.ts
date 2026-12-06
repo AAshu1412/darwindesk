@@ -1,6 +1,6 @@
 export interface AgentProfile {
   label: string;
-  baseRole: 'macro' | 'momentum' | 'contrarian' | 'risk';
+  baseRole: 'macro' | 'regime' | 'momentum' | 'contrarian' | 'risk';
   displayName: string;
   roleTitle: string;
   strategySummary: string;
@@ -11,7 +11,23 @@ export interface AgentProfile {
   tools: string[];
 }
 
-export const CORE_AGENT_PROFILES: Record<'macro' | 'momentum' | 'contrarian' | 'risk', AgentProfile> = {
+export const CORE_AGENT_PROFILES: Record<
+  'macro' | 'regime' | 'momentum' | 'contrarian' | 'risk',
+  AgentProfile
+> = {
+  regime: {
+    label: 'regime',
+    baseRole: 'regime',
+    displayName: 'Market Regime Analyst',
+    roleTitle: 'Regime, Liquidity & Flow Analyst',
+    strategySummary:
+      'Reads market regime, BTC/ETH liquidity, 24h flows and big-picture headlines to set the desk context. Zero Bloxchain permissions.',
+    riskProfile: 'Context-setting only, 24h horizon, no treasury or execution authority.',
+    defaultSignal: 'REGIME: neutral | awaiting first live round',
+    defaultPnl: '0.00% | 0 rounds | 0W-0L',
+    generation: 1,
+    tools: ['classify_market_regime', 'read_liquidity_flows', 'publish_ens_signal'],
+  },
   macro: {
     label: 'macro',
     baseRole: 'macro',

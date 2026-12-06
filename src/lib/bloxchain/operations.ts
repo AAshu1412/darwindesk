@@ -23,7 +23,7 @@ import {
   isAddressEqual,
   parseUnits,
 } from 'viem';
-import { getAgentPrivateKey } from '../config/env';
+import { getAgentPrivateKey, getUserWalletPrivateKey } from '../config/env';
 import { MOCK_ERC20_ABI } from '../ens/abis';
 import { SEPOLIA_ENSV2_ADDRESSES, sepoliaAddressUrl, sepoliaTxUrl } from '../ens/addresses';
 import { createSepoliaPublicClient, createSepoliaWalletClient } from '../ens/clients';
@@ -210,7 +210,7 @@ export function normalizeRoleInfo(
 }
 
 function mapAddressToEnsName(address: Address, actors: DeskBloxchainActors): string {
-  const candidates = [actors.owner, actors.macro, actors.momentum, actors.risk, actors.contrarian];
+  const candidates = [actors.owner, actors.user, actors.macro, actors.momentum, actors.risk, actors.contrarian];
   const found = candidates.find((c) => isAddressEqual(c.address, address));
   return found ? found.ensName : `${address.slice(0, 8)}...${address.slice(-4)}`;
 }
@@ -492,7 +492,7 @@ export async function executeAllowedTrade(input?: {
   const accountAddress = input?.accountAddress ?? (await resolveBasicAccountAddress(publicClient));
 
   const targetRecipient: Address =
-    input?.recipient && isAddress(input.recipient) ? input.recipient : actors.macro.address;
+    input?.recipient && isAddress(input.recipient) ? input.recipient : actors.user.address;
   const amountText = input?.amountUsdc?.trim() || '10';
 
   const decimals = Number(
@@ -607,8 +607,9 @@ export async function simulateAndProveRejectedAction(input: {
   const rawAmount = parseUnits(amountText, decimals);
 
   const isRogueTarget = input.mode === 'rogue-target';
-  const caller = isRogueTarget ? actors.macro : actors.contrarian;
-  const callerKey = getAgentPrivateKey(isRogueTarget ? 'macro' : 'contrarian');
+  // Rogue target needs a caller that holds DESK_REQUESTER, so the revert is TargetNotWhitelisted, not NoPermission.
+  const caller = isRogueTarget ? actors.user : actors.contrarian;
+  const callerKey = isRogueTarget ? getUserWalletPrivateKey() : getAgentPrivateKey('contrarian');
   const targetContract = isRogueTarget
     ? SEPOLIA_ENSV2_ADDRESSES.MockDAI
     : SEPOLIA_ENSV2_ADDRESSES.MockUSDC;
@@ -711,24 +712,23 @@ export async function submitHoldRequest(input?: {
     throw new Error('Hold amount must be greater than zero MockUSDC.');
   }
 
-  const macroPrivateKey = getAgentPrivateKey('macro');
-  const macroWallet = createSepoliaWalletClient(macroPrivateKey);
-  const { guardController: macroGuard } = createBloxchainWrappers({
+  const requesterWallet = createSepoliaWalletClient(getUserWalletPrivateKey());
+  const { guardController: requesterGuard } = createBloxchainWrappers({
     publicClient,
     accountAddress,
-    walletClient: macroWallet,
+    walletClient: requesterWallet,
     readAs: actors.owner.address,
   });
 
   const executionParams = buildErc20TransferParams(targetRecipient, rawAmount);
-  const txRes = await macroGuard.executeWithTimeLock(
+  const txRes = await requesterGuard.executeWithTimeLock(
     SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
     0n,
     EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
     executionParams,
     250_000n,
     ERC20_TRANSFER_OPERATION,
-    { from: actors.macro.address },
+    { from: actors.user.address },
   );
 
   const receipt = await publicClient.waitForTransactionReceipt({ hash: txRes.hash });
@@ -737,7 +737,7 @@ export async function submitHoldRequest(input?: {
     throw new Error(`Could not extract txId from executeWithTimeLock receipt (${txRes.hash}).`);
   }
 
-  const record = await macroGuard.getTransaction(txId, actors.owner.address);
+  const record = await requesterGuard.getTransaction(txId, actors.owner.address);
   if (Number(record.status) !== TxStatus.PENDING) {
     throw new Error(
       `Expected TxStatus.PENDING after executeWithTimeLock, got ${txStatusName(record.status)}`,
@@ -752,7 +752,7 @@ export async function submitHoldRequest(input?: {
     txId: txId.toString(),
     releaseTime: record.releaseTime.toString(),
     releaseAtIso: new Date(Number(record.releaseTime) * 1000).toISOString(),
-    requesterEnsName: actors.macro.ensName,
+    requesterEnsName: actors.user.ensName,
     recipient: targetRecipient,
     amountUsdc: amountText,
   };

@@ -21,7 +21,12 @@ import {
   WalletClient,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { getAgentPrivateKey, getDeskOwnerPrivateKey, getPublicEnsConfig } from '../config/env';
+import {
+  getAgentPrivateKey,
+  getDeskOwnerPrivateKey,
+  getPublicEnsConfig,
+  getUserWalletPrivateKey,
+} from '../config/env';
 import {
   getHederaRuntimeConfig,
   hashscanAccountUrl,
@@ -247,7 +252,7 @@ export async function resolveDeskHederaAccounts(): Promise<DeskHederaAccountView
 
 /**
  * Resolves a funded Hedera Testnet payer client for SDK transactions (`HEDERA_OPERATOR_ID/KEY`
- * if configured, otherwise `DESK_OWNER` or `macro` if already funded on Hedera testnet).
+ * if configured, otherwise `DESK_OWNER` or `USER_WALLET` if already funded on Hedera testnet).
  */
 export async function resolveFundedOperatorClient(): Promise<{
   client: Client;
@@ -283,17 +288,16 @@ export async function resolveFundedOperatorClient(): Promise<{
     };
   }
 
-  const macroRawKey = getAgentPrivateKey('macro');
-  const macroEvm = privateKeyToAccount(macroRawKey).address;
-  const macroMirror = await fetchMirrorAccount(macroEvm);
-  if (macroMirror.exists && macroMirror.accountId && macroMirror.tinybars > 0n) {
-    const pk = parseHederaPrivateKey(macroRawKey);
+  const userRawKey = process.env.USER_WALLET_PRIVATE_KEY?.trim() ? getUserWalletPrivateKey() : undefined;
+  const userMirror = userRawKey ? await fetchMirrorAccount(privateKeyToAccount(userRawKey).address) : undefined;
+  if (userRawKey && userMirror?.exists && userMirror.accountId && userMirror.tinybars > 0n) {
+    const pk = parseHederaPrivateKey(userRawKey);
     return {
-      client: createHederaSdkClient(macroMirror.accountId, pk),
-      accountId: macroMirror.accountId,
+      client: createHederaSdkClient(userMirror.accountId, pk),
+      accountId: userMirror.accountId,
       privateKey: pk,
-      rawPrivateKey: macroRawKey,
-      hbarBalance: macroMirror.hbarBalance,
+      rawPrivateKey: userRawKey,
+      hbarBalance: userMirror.hbarBalance,
     };
   }
 

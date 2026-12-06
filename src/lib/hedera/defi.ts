@@ -82,7 +82,7 @@ async function fetchMirrorRevertSummary(txHash: Hex): Promise<string> {
   }
 }
 
-const SAUCERSWAP_V1_ROUTER_ABI = parseAbi([
+export const SAUCERSWAP_V1_ROUTER_ABI = parseAbi([
   'function getAmountsOut(uint256 amountIn, address[] calldata path) external view returns (uint256[] memory amounts)',
   'function swapExactETHForTokens(uint256 amountOutMin, address[] calldata path, address to, uint256 deadline) external payable returns (uint256[] memory amounts)',
   'function swapExactTokensForETH(uint256 amountIn, uint256 amountOutMin, address[] calldata path, address to, uint256 deadline) external returns (uint256[] memory amounts)',
@@ -114,7 +114,8 @@ export interface SaucerSwapExecutionResult {
   amountIn: string;
   expectedOut: string;
   tokenInSymbol: 'HBAR' | 'SAUCE';
-  tokenOutSymbol: 'SAUCE' | 'HBAR';
+  tokenOutSymbol: 'SAUCE' | 'HBAR' | 'USDC';
+  /** Balance of the output token after the swap (SAUCE unless `outToken` was given). */
   sauceBalanceAfter: string;
 }
 
@@ -146,11 +147,30 @@ export async function getSaucePoolQuote(amountHbar = '0.1'): Promise<SaucePoolQu
   };
 }
 
+export interface SwapOutToken {
+  symbol: 'SAUCE' | 'USDC';
+  tokenId: string;
+  evm: Address;
+  decimals: number;
+}
+
+const SAUCE_OUT: SwapOutToken = {
+  symbol: 'SAUCE',
+  tokenId: SAUCERSWAP_TESTNET.sauceTokenId,
+  evm: SAUCERSWAP_TESTNET.sauceTokenEvm,
+  decimals: SAUCERSWAP_TESTNET.sauceDecimals,
+};
+
+/** Swaps exact HBAR into SAUCE by default, or into `outToken` along `path` (must start with WHBAR). */
 export async function executeSaucerSwapHbarForSauce(params: {
   privateKey: Hex;
   amountHbar?: string;
   slippageBps?: number;
+  outToken?: SwapOutToken;
+  path?: Address[];
 }): Promise<SaucerSwapExecutionResult> {
+  const outToken = params.outToken ?? SAUCE_OUT;
+  const path = params.path ?? [SAUCERSWAP_TESTNET.whbarTokenEvm, outToken.evm];
   const amountHbar = params.amountHbar ?? '0.1';
   const slippageBps = params.slippageBps ?? 300; // 3% testnet slippage buffer
   const publicClient = createHederaPublicClient();
@@ -162,13 +182,20 @@ export async function executeSaucerSwapHbarForSauce(params: {
     await ensureSauceTokenAssociated({
       accountId: mirror.accountId,
       rawPrivateKey: params.privateKey,
+      tokenId: outToken.tokenId,
     });
   }
 
   const tinybarsIn = hbarToTinybars(amountHbar);
   const weibarsValue = tinybarsToWeibars(tinybarsIn);
-  const quote = await getSaucePoolQuote(amountHbar);
-  const rawExpectedOut = BigInt(quote.expectedOutSauceRaw);
+  const amounts = await publicClient.readContract({
+    address: SAUCERSWAP_TESTNET.v1RouterEvm,
+    abi: SAUCERSWAP_V1_ROUTER_ABI,
+    functionName: 'getAmountsOut',
+    args: [tinybarsIn, path],
+  });
+  const rawExpectedOut = amounts[amounts.length - 1] ?? 0n;
+  const expectedOut = formatUnits(rawExpectedOut, outToken.decimals);
   const amountOutMin = (rawExpectedOut * BigInt(10_000 - slippageBps)) / 10_000n;
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 600);
 
@@ -176,12 +203,7 @@ export async function executeSaucerSwapHbarForSauce(params: {
     address: SAUCERSWAP_TESTNET.v1RouterEvm,
     abi: SAUCERSWAP_V1_ROUTER_ABI,
     functionName: 'swapExactETHForTokens',
-    args: [
-      amountOutMin,
-      [SAUCERSWAP_TESTNET.whbarTokenEvm, SAUCERSWAP_TESTNET.sauceTokenEvm],
-      traderEvm,
-      deadline,
-    ],
+    args: [amountOutMin, path, traderEvm, deadline],
     value: weibarsValue,
     gas: 1_500_000n,
   });
@@ -193,8 +215,8 @@ export async function executeSaucerSwapHbarForSauce(params: {
   }
 
   const afterToken = mirror.accountId
-    ? await fetchAccountTokenBalance(mirror.accountId, SAUCERSWAP_TESTNET.sauceTokenId)
-    : { balance: quote.expectedOutSauce };
+    ? await fetchAccountTokenBalance(mirror.accountId, outToken.tokenId, outToken.decimals)
+    : { balance: expectedOut };
 
   return {
     direction: 'HBAR_TO_SAUCE',
@@ -204,9 +226,9 @@ export async function executeSaucerSwapHbarForSauce(params: {
     traderEvm,
     traderAccountId: mirror.accountId,
     amountIn: amountHbar,
-    expectedOut: quote.expectedOutSauce,
+    expectedOut,
     tokenInSymbol: 'HBAR',
-    tokenOutSymbol: 'SAUCE',
+    tokenOutSymbol: outToken.symbol,
     sauceBalanceAfter: afterToken.balance,
   };
 }

@@ -12,7 +12,12 @@ import {
 import { Address, Hex, isAddress, keccak256, toBytes } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { sepolia } from 'viem/chains';
-import { getAgentPrivateKey, getDeskOwnerPrivateKey, getPublicEnsConfig } from '../config/env';
+import {
+  getAgentPrivateKey,
+  getDeskOwnerPrivateKey,
+  getPublicEnsConfig,
+  getUserWalletPrivateKey,
+} from '../config/env';
 
 export const RISK_APPROVER_ROLE_NAME = 'RISK_APPROVER';
 export const RISK_APPROVER_ROLE_HASH = keccak256(toBytes(RISK_APPROVER_ROLE_NAME));
@@ -39,7 +44,7 @@ export interface OfficialSepoliaBloxchainConfig {
 }
 
 export interface DeskActorIdentity {
-  roleKey: 'owner' | 'macro' | 'momentum' | 'risk' | 'contrarian';
+  roleKey: 'owner' | 'user' | 'macro' | 'momentum' | 'risk' | 'contrarian';
   ensName: string;
   address: Address;
 }
@@ -47,6 +52,9 @@ export interface DeskActorIdentity {
 export interface DeskBloxchainActors {
   parentDomain: string;
   owner: DeskActorIdentity;
+  /** Human trader wallet: the only DESK_REQUESTER. */
+  user: DeskActorIdentity;
+  /** Retired agent; kept until the UI refactor removes it. */
   macro: DeskActorIdentity;
   momentum: DeskActorIdentity;
   risk: DeskActorIdentity;
@@ -101,6 +109,7 @@ export function getBloxchainRoleCatalog() {
 export function resolveDeskBloxchainActors(): DeskBloxchainActors {
   const { parentDomain } = getPublicEnsConfig();
   const ownerAccount = privateKeyToAccount(getDeskOwnerPrivateKey());
+  const userAccount = privateKeyToAccount(getUserWalletPrivateKey());
   const macroAccount = privateKeyToAccount(getAgentPrivateKey('macro'));
   const momentumAccount = privateKeyToAccount(getAgentPrivateKey('momentum'));
   const riskAccount = privateKeyToAccount(getAgentPrivateKey('risk'));
@@ -112,6 +121,11 @@ export function resolveDeskBloxchainActors(): DeskBloxchainActors {
       roleKey: 'owner',
       ensName: parentDomain,
       address: ownerAccount.address,
+    },
+    user: {
+      roleKey: 'user',
+      ensName: 'USER_WALLET',
+      address: userAccount.address,
     },
     macro: {
       roleKey: 'macro',

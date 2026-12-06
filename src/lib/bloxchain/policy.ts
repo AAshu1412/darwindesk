@@ -6,6 +6,7 @@ import {
   encodeCreateRole,
   encodeRegisterFunction,
   encodeRemoveFunctionFromRole,
+  encodeRevokeWallet,
   EngineBlox,
   explainError,
   flowReadiness,
@@ -30,6 +31,8 @@ import {
 import { ALL_ERROR_ABI } from '@bloxchain/sdk/abi';
 import { Address, encodeAbiParameters, Hex, isAddressEqual } from 'viem';
 import { getAgentPrivateKey, getDeskOwnerPrivateKey } from '../config/env';
+import { getAgentsWithBloxchainRole } from '../config/fleet';
+import { getWhitelistedVaultTokens } from '../config/tokens';
 import { SEPOLIA_ENSV2_ADDRESSES } from '../ens/addresses';
 import {
   createSepoliaPublicClient,
@@ -130,7 +133,9 @@ export function getDesiredDeskRoleSpecs(actors: DeskBloxchainActors): DeskRoleGr
       roleName: RISK_APPROVER_ROLE_NAME,
       roleHash: RISK_APPROVER_ROLE_HASH,
       maxWallets: 2n,
-      wallets: [actors.risk.address],
+      wallets: getAgentsWithBloxchainRole('RISK_APPROVER')
+        .map((a) => (actors as unknown as Record<string, { address: Address } | undefined>)[a.id]?.address)
+        .filter((addr): addr is Address => Boolean(addr)),
       permissions: [
         {
           selector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
@@ -158,7 +163,8 @@ export function getDesiredDeskRoleSpecs(actors: DeskBloxchainActors): DeskRoleGr
       roleName: DESK_REQUESTER_ROLE_NAME,
       roleHash: DESK_REQUESTER_ROLE_HASH,
       maxWallets: 4n,
-      wallets: [actors.macro.address, actors.momentum.address],
+      // The human trader wallet is the only requester; retired/agent wallets are revoked on sync.
+      wallets: [actors.user.address],
       permissions: [
         {
           selector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
@@ -215,6 +221,8 @@ export async function ensureMockUsdcWhitelisted(params: {
   ownerPrivateKey: Hex;
   broadcasterAddress: Address;
   broadcasterPrivateKey: Hex;
+  /** ERC-20 contracts to whitelist for transfer(); defaults to MockUSDC only. */
+  targets?: readonly Address[];
 }): Promise<WhitelistSyncResult> {
   const {
     publicClient,
@@ -224,6 +232,7 @@ export async function ensureMockUsdcWhitelisted(params: {
     broadcasterAddress,
     broadcasterPrivateKey,
   } = params;
+  const targets = params.targets ?? [SEPOLIA_ENSV2_ADDRESSES.MockUSDC];
 
   const cfg = getOfficialSepoliaBloxchainConfig();
   const broadcasterWallet = createSepoliaWalletClient(broadcasterPrivateKey);
@@ -276,18 +285,15 @@ export async function ensureMockUsdcWhitelisted(params: {
     );
   }
 
-  const alreadyWhitelisted = currentTargets.some((t) =>
-    isAddressEqual(t, SEPOLIA_ENSV2_ADDRESSES.MockUSDC),
-  );
-
-  if (!alreadyWhitelisted) {
+  for (const target of targets) {
+    if (currentTargets.some((t) => isAddressEqual(t, target))) continue;
     actions.push({
       actionType: GuardConfigActionType.ADD_TARGET_TO_WHITELIST,
       data: encodeAddTargetToWhitelist(
         publicClient,
         cfg.guardControllerDefinitions,
         EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
-        SEPOLIA_ENSV2_ADDRESSES.MockUSDC,
+        target,
       ),
     });
     addedTarget = true;
@@ -428,6 +434,15 @@ export async function ensureAgentRolesConfigured(params: {
       const currentWallets = exists
         ? await ownerRbac.getAuthorizedWallets(spec.roleHash, ownerAddress)
         : [];
+      // Revoke before add so a full role (maxWallets) can still take the new wallet.
+      for (const current of currentWallets) {
+        if (!spec.wallets.some((w) => isAddressEqual(w, current))) {
+          walletActions.push({
+            actionType: RoleConfigActionType.REVOKE_WALLET,
+            data: encodeRevokeWallet(publicClient, cfg.runtimeRbacDefinitions, spec.roleHash, current),
+          });
+        }
+      }
       for (const wallet of spec.wallets) {
         if (!currentWallets.some((w) => isAddressEqual(w, wallet))) {
           walletActions.push({
@@ -578,7 +593,7 @@ export async function checkDeskExecutionReadiness(
 ): Promise<FlowReadiness> {
   return flowReadiness(guardController, {
     selector: EngineBlox.ERC20_TRANSFER_SELECTOR as Hex,
-    targets: [SEPOLIA_ENSV2_ADDRESSES.MockUSDC],
+    targets: getWhitelistedVaultTokens().map((t) => t.address),
     roles: [
       {
         role: RISK_APPROVER_ROLE_HASH,

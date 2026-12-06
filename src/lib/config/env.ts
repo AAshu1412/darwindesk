@@ -80,6 +80,11 @@ export function getDeskOwnerPrivateKey(): Hex {
   return normalizePrivateKey(process.env.DESK_OWNER_PRIVATE_KEY, 'DESK_OWNER_PRIVATE_KEY');
 }
 
+/** Human trader wallet: pays x402, executes SaucerSwap swaps, holds DESK_REQUESTER on Bloxchain. */
+export function getUserWalletPrivateKey(): Hex {
+  return normalizePrivateKey(process.env.USER_WALLET_PRIVATE_KEY, 'USER_WALLET_PRIVATE_KEY');
+}
+
 export function getAgentPrivateKey(label: string): Hex {
   const normalized = label.toLowerCase().trim();
   const exactEnvKey = `AGENT_${normalized.replace(/[^a-z0-9]/g, '_').toUpperCase()}_PRIVATE_KEY`;

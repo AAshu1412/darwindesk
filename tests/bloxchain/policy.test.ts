@@ -57,6 +57,11 @@ const SAMPLE_ACTORS: DeskBloxchainActors = {
     ensName: 'darwindesk.eth',
     address: '0x1111111111111111111111111111111111111111',
   },
+  user: {
+    roleKey: 'user',
+    ensName: 'USER_WALLET',
+    address: '0x6666666666666666666666666666666666666666',
+  },
   macro: {
     roleKey: 'macro',
     ensName: 'macro.darwindesk.eth',
@@ -147,10 +152,8 @@ describe('Bloxchain Sepolia official catalog & policy configuration', () => {
     expect(riskMetaHandler?.actions).toContain(TxAction.SIGN_META_REQUEST_AND_APPROVE);
 
     const requesterSpec = specs.find((s) => s.roleHash === DESK_REQUESTER_ROLE_HASH);
-    expect(requesterSpec?.wallets).toEqual([
-      SAMPLE_ACTORS.macro.address,
-      SAMPLE_ACTORS.momentum.address,
-    ]);
+    // USER_WALLET is the only requester; retired macro and broadcaster momentum hold no request rights.
+    expect(requesterSpec?.wallets).toEqual([SAMPLE_ACTORS.user.address]);
 
     const broadcasterSpec = specs.find(
       (s) => s.roleHash.toLowerCase() === EngineBlox.BROADCASTER_ROLE.toLowerCase(),

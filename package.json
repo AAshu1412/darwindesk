@@ -18,7 +18,8 @@
     "blox:verify": "tsx scripts/bloxchain/03-verify-guardrails.ts",
     "hedera:bootstrap": "tsx scripts/hedera/01-bootstrap.ts",
     "hedera:verify": "tsx scripts/hedera/02-verify.ts",
-    "deploy:vercel": "bash scripts/deploy-vercel.sh"
+    "deploy:vercel": "bash scripts/deploy-vercel.sh",
+    "migrate:v2": "tsx scripts/migrate-v2.ts"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
@@ -41,6 +42,7 @@
     "@types/node": "^22.13.10",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
+    "solc": "^0.8.39",
     "tailwindcss": "^4.0.14",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",

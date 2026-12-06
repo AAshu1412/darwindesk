@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { getAgentPrivateKey, getPublicEnsConfig } from '../config/env';
+import { getPublicEnsConfig, getUserWalletPrivateKey } from '../config/env';
+import { privateKeyToAccount } from 'viem/accounts';
 import {
   executeAllowedTrade,
   simulateAndProveRejectedAction,
@@ -165,19 +166,21 @@ export async function runAutonomousDeskRound(input?: {
   const hederaCfg = getHederaRuntimeConfig();
 
   // 1. Gather identity metadata, Hedera accounts, and SaucerSwap pool quote in parallel
-  const [fleetSnapshot, hederaAccounts, poolQuote, operatorCtx] = await Promise.all([
+  // USER_WALLET is the human trader: it pays x402 and executes the SaucerSwap leg.
+  const userRawKey = getUserWalletPrivateKey();
+  const [fleetSnapshot, hederaAccounts, poolQuote, operatorCtx, userHedera] = await Promise.all([
     loadLiveFleetSnapshot().catch(() => null),
     resolveDeskHederaAccounts(),
     getSaucePoolQuote('0.1').catch(() => null),
     resolveFundedOperatorClient(),
+    fetchMirrorAccount(privateKeyToAccount(userRawKey).address),
   ]);
 
-  const macroHedera = hederaAccounts.find((a) => a.roleKey === 'macro');
   const ownerHedera = hederaAccounts.find((a) => a.roleKey === 'owner');
-  const macroHasGas = Number(macroHedera?.hbarBalance ?? '0') >= 0.5;
+  const userHasGas = Number(userHedera.hbarBalance ?? '0') >= 0.5;
 
-  const traderAccountId = macroHasGas && macroHedera?.accountId ? macroHedera.accountId : operatorCtx.accountId;
-  const traderRawKey = macroHasGas ? getAgentPrivateKey('macro') : operatorCtx.rawPrivateKey;
+  const traderAccountId = userHasGas && userHedera.accountId ? userHedera.accountId : operatorCtx.accountId;
+  const traderRawKey = userHasGas ? userRawKey : operatorCtx.rawPrivateKey;
   const payToAccountId = ownerHedera?.accountId ?? operatorCtx.accountId;
 
   // 2. Pay for live market intelligence via Blocky402 / x402

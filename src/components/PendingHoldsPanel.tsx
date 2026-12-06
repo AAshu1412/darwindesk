@@ -187,7 +187,7 @@ export function PendingHoldsPanel({
 
         {riskWatch.decisionLog.length === 0 ? (
           <p className="mt-2.5 text-[13px] text-fg-3">
-            Deterministic rules active (crash &lt; -8%, volatility &gt; 12%, USDC &gt; 1% depeg, ≥ 3 hold velocity).
+            Deterministic rules active (crash &lt; -8%, volatility &gt; 18%, USDC &gt; 1% depeg, ≥ 3 hold velocity).
             Evaluates automatically when a hold is queued.
           </p>
         ) : (

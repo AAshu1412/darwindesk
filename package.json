@@ -18,6 +18,7 @@
     "blox:verify": "tsx scripts/bloxchain/03-verify-guardrails.ts",
     "hedera:bootstrap": "tsx scripts/hedera/01-bootstrap.ts",
     "hedera:verify": "tsx scripts/hedera/02-verify.ts",
+    "hedera:swap": "tsx scripts/hedera/swap.ts",
     "deploy:vercel": "bash scripts/deploy-vercel.sh",
     "migrate:v2": "tsx scripts/migrate-v2.ts"
   },

@@ -96,7 +96,7 @@ describe('Autonomous Risk Agent deterministic watcher rules', () => {
     expect(r2.triggeredRules).toEqual([]);
   });
 
-  it('triggers CANCEL on MockWETH when ETH drops < -8% or intraday volatility exceeds 12%', () => {
+  it('triggers CANCEL on MockWETH when ETH drops < -8% or intraday volatility exceeds 18%', () => {
     const hEth = makeHold('21', 'MockWETH', '1', 2_000_000_000);
     const crashTickers: RiskWatchTickerMap = {
       ...CALM_TICKERS,
@@ -114,11 +114,27 @@ describe('Autonomous Risk Agent deterministic watcher rules', () => {
     expect(crashRes.action).toBe('CANCEL');
     expect(crashRes.triggeredRules).toContain('ETH_24H_CRASH');
 
-    const volTickers: RiskWatchTickerMap = {
+    const moderateVolTickers: RiskWatchTickerMap = {
       ...CALM_TICKERS,
       ETHUSDT: {
         ...CALM_TICKERS.ETHUSDT!,
         volatilityPct: 14.5,
+      },
+    };
+    const moderateRes = evaluatePendingHoldRules({
+      hold: hEth,
+      pendingHolds: [hEth],
+      tickers: moderateVolTickers,
+      nowSec: 1_999_990_000,
+    });
+    expect(moderateRes.action).toBe('MONITORING');
+    expect(moderateRes.triggeredRules).toEqual([]);
+
+    const volTickers: RiskWatchTickerMap = {
+      ...CALM_TICKERS,
+      ETHUSDT: {
+        ...CALM_TICKERS.ETHUSDT!,
+        volatilityPct: 19.2,
       },
     };
     const volRes = evaluatePendingHoldRules({
@@ -153,7 +169,7 @@ describe('Autonomous Risk Agent deterministic watcher rules', () => {
       ...CALM_TICKERS,
       BTCUSDT: {
         ...CALM_TICKERS.BTCUSDT!,
-        volatilityPct: 13.1,
+        volatilityPct: 18.6,
       },
     };
     const btcRes = evaluatePendingHoldRules({

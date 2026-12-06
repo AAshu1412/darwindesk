@@ -16,7 +16,7 @@ export type RiskWatchBinanceSymbol = 'ETHUSDT' | 'BTCUSDT' | 'USDCUSDT';
 
 export const RISK_WATCH_THRESHOLDS = {
   crashDropPct: -8,
-  volatilitySpikePct: 12,
+  volatilitySpikePct: 18,
   usdcDepegPct: 1, // |price - 1.0| > 0.01 (1%)
   maxSimultaneousHolds: 3,
 } as const;

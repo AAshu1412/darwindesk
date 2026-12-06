@@ -4,11 +4,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRightLeft,
   Check,
   Coins,
+  Eye,
   Flame,
   Gauge,
+  History,
   Layers,
   Minus,
   Newspaper,
@@ -38,9 +41,12 @@ import {
   type WhitelistedVaultSymbol,
 } from '@/lib/config/tokens';
 import type { FleetSnapshot } from '@/lib/ens/fleet';
+import { sepoliaTxUrl } from '@/lib/ens/addresses';
 import type { DeskHederaAccountView } from '@/lib/hedera/accounts';
+import { hashscanTopicUrl, hashscanTxUrl } from '@/lib/hedera/config';
 import type { SaucePoolQuote } from '@/lib/hedera/defi';
 import type { MirrorHcsMessage } from '@/lib/hedera/hcs';
+import { parseHcsReplayMessage } from '@/lib/hedera/hcs-replay';
 import type { LiveMarketIntelligence } from '@/lib/hedera/market-data';
 import { PendingHoldsPanel } from './PendingHoldsPanel';
 import {
@@ -326,6 +332,7 @@ export function TradingDesk({
   const [executingSwap, setExecutingSwap] = useState(false);
   const [swapExecError, setSwapExecError] = useState<string | null>(null);
   const [lastRound, setLastRound] = useState<AutonomousRoundResult | null>(null);
+  const [replayingHcs, setReplayingHcs] = useState<MirrorHcsMessage | null>(null);
   const [evolution, setEvolution] = useState<{
     stage: 'idle' | 'pruning' | 'spawning' | 'done' | 'error';
     links: Array<{ label: string; url: string }>;
@@ -334,6 +341,7 @@ export function TradingDesk({
   }>({ stage: 'idle', links: [] });
   const syncTimerRef = useRef<number | null>(null);
   const profileSyncTimerRef = useRef<number | null>(null);
+  const debateSectionRef = useRef<HTMLElement | null>(null);
   const initialHederaLoadedRef = useRef(Boolean(initialHederaState));
 
   useEffect(() => {
@@ -446,6 +454,7 @@ export function TradingDesk({
     setRunningRound(true);
     setRoundError(null);
     setSwapExecError(null);
+    setReplayingHcs(null);
     try {
       const res = await fetch('/api/agents/run-round', {
         method: 'POST',
@@ -595,6 +604,17 @@ export function TradingDesk({
     });
   }
 
+  function handleReplayHcs(msg: MirrorHcsMessage) {
+    setReplayingHcs(msg);
+    window.requestAnimationFrame(() => {
+      debateSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
+  const replay = replayingHcs
+    ? parseHcsReplayMessage(replayingHcs, hederaState?.hcsTopicId ?? undefined)
+    : null;
+
   const activeIntel = lastRound?.intelligence ?? hederaState?.intelligence ?? null;
   const activePool = lastRound?.poolQuote ?? hederaState?.poolQuote ?? null;
   const ensAgents = fleetSnapshot?.agents ?? [];
@@ -638,6 +658,32 @@ export function TradingDesk({
           </span>
         ),
         sublabel: `${v.stance} · ${v.proposedAmountHbar} HBAR`,
+        value: v.confidence,
+        max: 100,
+        display: `${v.confidence}%`,
+        tone: stanceTone(v.stance),
+      }))
+    : [];
+
+  const replayVoteParts: SegmentPart[] = replay
+    ? (['BUY', 'HOLD', 'SELL'] as const).map((stance) => ({
+        key: stance,
+        label: stance === 'BUY' ? 'Buy' : stance === 'HOLD' ? 'Hold' : 'Sell',
+        value: replay.votes.filter((v) => v.stance === stance).length,
+        tone: stanceTone(stance),
+      }))
+    : [];
+
+  const replayConfidenceRows: MeterRow[] = replay
+    ? replay.votes.map((v, idx) => ({
+        key: `${v.label}-${idx}`,
+        label: (
+          <span className="flex items-center gap-2.5">
+            <AgentAvatar kind={v.agent ? ROLE_IDENTITY[v.agent].shape : 'circle'} size="sm" />
+            <span>{v.label}</span>
+          </span>
+        ),
+        sublabel: v.proposedAmountHbar !== undefined ? `${v.stance} · ${v.proposedAmountHbar} HBAR` : v.stance,
         value: v.confidence,
         max: 100,
         display: `${v.confidence}%`,
@@ -1144,20 +1190,182 @@ export function TradingDesk({
       </Reveal>
 
       {/* ── Consensus ──────────────────────────────────────────────────── */}
-      <section className="space-y-6">
+      <section ref={debateSectionRef} className="scroll-mt-24 space-y-6">
         <SectionTitle
-          eyebrow="Four strategies · one verdict"
+          eyebrow={replay ? 'Historical HCS replay' : 'Four strategies · one verdict'}
           title="Agent debate"
           actions={
-            lastRound && (
-              <Pill tone="neutral">
-                <Sparkles className="h-3 w-3" /> LLM: {lastRound.llmProvider}
+            replay ? (
+              <Pill tone="accent">
+                <History className="h-3 w-3" /> Read-only audit · Seq #{replay.sequenceNumber}
               </Pill>
+            ) : (
+              lastRound && (
+                <Pill tone="neutral">
+                  <Sparkles className="h-3 w-3" /> LLM: {lastRound.llmProvider}
+                </Pill>
+              )
             )
           }
         />
 
-        {lastRound ? (
+        {replay ? (
+          <>
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-accent/[0.08] px-4 py-3.5 ring-1 ring-inset ring-accent/30"
+            >
+              <div className="flex min-w-0 items-start gap-3">
+                <History className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-semibold text-fg">
+                    Replaying HCS Seq #{replay.sequenceNumber} · On-Chain Audit Record (Read-Only)
+                  </div>
+                  <div className="mt-0.5 text-[13px] text-fg-2">
+                    Topic <Code>{replay.topicId}</Code> · Consensus{' '}
+                    <span className="font-mono">{formatConsensusTime(replay.consensusTimestamp)}</span>
+                    {replay.pruneLabel && (
+                      <>
+                        {' '}
+                        · Prune flag <Code>{replay.pruneLabel}</Code>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setReplayingHcs(null)}
+                icon={<ArrowLeft className="h-3.5 w-3.5" />}
+              >
+                Back to Live Round
+              </Button>
+            </div>
+
+            <motion.div
+              key={`replay-${replay.sequenceNumber}`}
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <Card className="grid lg:grid-cols-[1fr_1.35fr]">
+                <div className="p-6 sm:p-9">
+                  <div className="text-[14.5px] text-fg-2">
+                    Seq #{replay.sequenceNumber} · {replay.asset} · {replay.roundId}
+                  </div>
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.92, filter: 'blur(8px)' }}
+                    animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                    transition={{ duration: 0.55, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+                    className={cx(
+                      'mt-3 origin-left text-[2.5rem] font-semibold leading-none tracking-[-0.04em] sm:text-[3.25rem]',
+                      TONE_TEXT[decisionTone(replay.decisionCode)],
+                    )}
+                  >
+                    {replay.decisionCode}
+                  </motion.div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[13px] text-fg-3">
+                    <span>mode: {replay.mode}</span>
+                    {replay.verdictRaw !== replay.decisionCode && <span>· {replay.verdictRaw}</span>}
+                  </div>
+
+                  <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/[0.06] pt-6 sm:grid-cols-3">
+                    <StatTile
+                      label="Direction"
+                      value={
+                        <span className={TONE_TEXT[stanceTone(replay.direction)]}>{replay.direction}</span>
+                      }
+                    />
+                    <StatTile
+                      label="Recorded price"
+                      value={replay.priceUsd !== undefined ? formatPrice(replay.priceUsd) : '—'}
+                      unit={
+                        replay.change24hPct !== undefined
+                          ? `${replay.change24hPct >= 0 ? '+' : ''}${replay.change24hPct}%`
+                          : undefined
+                      }
+                    />
+                    {replay.avgNotionalHbar !== undefined && (
+                      <StatTile
+                        label="Avg proposed"
+                        value={replay.avgNotionalHbar.toLocaleString('en-US', { maximumFractionDigits: 3 })}
+                        unit="HBAR"
+                      />
+                    )}
+                  </div>
+
+                  {(!replay.isCompactPayload || replay.votes.length === 0) && (
+                    <p className="mt-5 text-[13.5px] leading-relaxed text-fg-2">
+                      This earlier HCS message stores a minimal audit payload without per-agent conviction rows.
+                    </p>
+                  )}
+
+                  <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2 border-t border-white/[0.06] pt-4">
+                    {replay.consensusTimestamp && (
+                      <ExtLink href={hashscanTxUrl(replay.consensusTimestamp)} className="text-[13.5px]">
+                        HashScan HCS proof
+                      </ExtLink>
+                    )}
+                    {replay.topicId && (
+                      <ExtLink href={hashscanTopicUrl(replay.topicId)} className="text-[13.5px]">
+                        Topic {replay.topicId}
+                      </ExtLink>
+                    )}
+                    {replay.x402Tx && (
+                      <ExtLink href={hashscanTxUrl(replay.x402Tx)} className="text-[13.5px]">
+                        x402 proof
+                      </ExtLink>
+                    )}
+                    {replay.swapTx && replay.swapTx.startsWith('0x') && (
+                      <ExtLink href={hashscanTxUrl(replay.swapTx)} className="text-[13.5px]">
+                        SaucerSwap tx
+                      </ExtLink>
+                    )}
+                    {replay.bloxTx && replay.bloxTx.startsWith('0x') && (
+                      <ExtLink href={sepoliaTxUrl(replay.bloxTx)} className="text-[13.5px]">
+                        Bloxchain tx
+                      </ExtLink>
+                    )}
+                    {replay.ensTx && replay.ensTx.startsWith('0x') && (
+                      <ExtLink href={sepoliaTxUrl(replay.ensTx)} className="text-[13.5px]">
+                        ENSv2 tx
+                      </ExtLink>
+                    )}
+                  </div>
+
+                  <Disclosure
+                    label={`Verified On-Chain JSON · Seq #${replay.sequenceNumber}`}
+                    className="mt-5"
+                  >
+                    <pre className="max-h-64 overflow-auto rounded-xl bg-black/30 p-3 font-mono text-[12px] leading-relaxed text-fg-2 ring-1 ring-inset ring-white/[0.06]">
+                      {replay.prettyJson}
+                    </pre>
+                  </Disclosure>
+                </div>
+
+                <div className="border-t border-white/[0.06] p-6 sm:p-9 lg:border-l lg:border-t-0">
+                  <div className="text-[14.5px] font-medium text-fg">Vote split (on-chain audit)</div>
+                  {replay.votes.length > 0 ? (
+                    <>
+                      <SegmentedBar parts={replayVoteParts} className="mt-3" unitLabel=" votes" />
+                      <div className="mt-8 text-[14.5px] font-medium text-fg">Conviction by agent</div>
+                      <p className="mb-4 mt-0.5 text-[13.5px] text-fg-3">
+                        Replayed from Mirror Node · Bar = confidence · colour = stance
+                      </p>
+                      <MeterList rows={replayConfidenceRows} />
+                    </>
+                  ) : (
+                    <div className="mt-4 rounded-2xl border border-dashed border-white/10 p-6 text-[14px] text-fg-3">
+                      No compact vote breakdown was recorded inside HCS Seq #{replay.sequenceNumber}. Expand{' '}
+                      <span className="text-fg">Verified On-Chain JSON</span> on the left to inspect the raw payload.
+                    </div>
+                  )}
+                </div>
+              </Card>
+            </motion.div>
+          </>
+        ) : lastRound ? (
           <motion.div
             key={lastRound.roundId}
             initial={{ opacity: 0, y: 16 }}
@@ -1294,12 +1502,20 @@ export function TradingDesk({
 
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
           {AGENT_ROLES.map((role, cardIndex) => {
-            const vote = lastRound?.votes.find((v) => v.agent === role);
+            const replayVote = replay?.votes.find((v) => v.agent === role);
+            const vote = replay ? undefined : lastRound?.votes.find((v) => v.agent === role);
+            const activeStance = replayVote?.stance ?? vote?.stance;
+            const activeConfidence = replayVote?.confidence ?? vote?.confidence;
+            const activeProposed = replayVote?.proposedAmountHbar ?? vote?.proposedAmountHbar;
+            const activeErc8004Id = replayVote?.erc8004Id ?? vote?.erc8004Id;
             const ensAgent = ensAgents.find((a) => a.label === role || a.label.startsWith(`${role}-`));
             const meta = ROLE_IDENTITY[role];
             const score = vote ? lastRound?.scores[vote.label] : undefined;
             const ensip25Verified = vote?.ensip25Verified ?? ensAgent?.ensip25?.verified ?? false;
-            const erc8004Id = vote?.erc8004Id ?? ensAgent?.ensip25?.agentId;
+            const erc8004Id = activeErc8004Id ?? ensAgent?.ensip25?.agentId;
+            const cardVoteKey = replay
+              ? `replay-${replay.sequenceNumber}-${role}`
+              : `${lastRound?.roundId ?? 'idle'}-${role}`;
 
             return (
               <motion.div
@@ -1312,10 +1528,12 @@ export function TradingDesk({
                 <Card as="article" className="flex h-full flex-col p-6">
                   <div className="flex items-start justify-between gap-3">
                     <AgentAvatar kind={meta.shape} />
-                    {vote ? (
-                      <Pill key={`${lastRound?.roundId}-${role}`} tone={stanceTone(vote.stance)} className="text-[13.5px]">
-                        {vote.stance}
+                    {activeStance ? (
+                      <Pill key={cardVoteKey} tone={stanceTone(activeStance)} className="text-[13.5px]">
+                        {activeStance}
                       </Pill>
+                    ) : replay ? (
+                      <Pill tone="outline">Omitted</Pill>
                     ) : (
                       <Pill tone="outline">Ready</Pill>
                     )}
@@ -1324,29 +1542,51 @@ export function TradingDesk({
                     <h3 className="text-[16.5px] font-semibold text-fg">{meta.title}</h3>
                   </div>
                   <div className="mt-0.5 break-all font-mono text-[13px] text-fg-3">
-                    {vote?.ensName ?? ensAgent?.fullName ?? `${role}.darwindesk.eth`}
+                    {replayVote
+                      ? `${replayVote.label}.darwindesk.eth`
+                      : (vote?.ensName ?? ensAgent?.fullName ?? `${role}.darwindesk.eth`)}
                   </div>
                   <div className="mt-0.5 text-[13.5px] text-fg-3">{meta.style}</div>
 
-                  {vote ? (
-                    <div key={lastRound?.roundId} className="mt-6 flex flex-1 flex-col">
+                  {activeStance && activeConfidence !== undefined ? (
+                    <div key={cardVoteKey} className="mt-6 flex flex-1 flex-col">
                       <div className="flex items-baseline gap-2">
                         <span className="text-[2.5rem] font-semibold leading-none tracking-[-0.04em] text-fg">
-                          <AnimatedNumber value={vote.confidence} format={(n) => `${Math.round(n)}`} />
+                          <AnimatedNumber value={activeConfidence} format={(n) => `${Math.round(n)}`} />
                           <span className="text-[1.25rem] text-fg-2">%</span>
                         </span>
                         <span className="text-[13.5px] text-fg-3">confidence</span>
                       </div>
-                      <Meter value={vote.confidence} tone={stanceTone(vote.stance)} className="mt-3" label="Confidence" />
-                      <div className="tnum mt-2 text-[13.5px] text-fg-2">
-                        Proposes <span className="font-medium text-fg">{vote.proposedAmountHbar} HBAR</span>
-                      </div>
-                      <p className="mt-5 text-[14.5px] leading-relaxed text-fg-2">{vote.thesis}</p>
-                      <div className="mt-4 rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-fg-2 ring-1 ring-inset ring-white/[0.05]">
-                        <span className="font-medium text-fg">Catalyst · </span>
-                        {vote.keyCatalyst}
-                      </div>
+                      <Meter
+                        value={activeConfidence}
+                        tone={stanceTone(activeStance)}
+                        className="mt-3"
+                        label="Confidence"
+                      />
+                      {activeProposed !== undefined && (
+                        <div className="tnum mt-2 text-[13.5px] text-fg-2">
+                          Proposes <span className="font-medium text-fg">{activeProposed} HBAR</span>
+                        </div>
+                      )}
+                      {vote ? (
+                        <>
+                          <p className="mt-5 text-[14.5px] leading-relaxed text-fg-2">{vote.thesis}</p>
+                          <div className="mt-4 rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-fg-2 ring-1 ring-inset ring-white/[0.05]">
+                            <span className="font-medium text-fg">Catalyst · </span>
+                            {vote.keyCatalyst}
+                          </div>
+                        </>
+                      ) : (
+                        <p className="mt-5 text-[13.5px] leading-relaxed text-fg-3">
+                          Compact HCS Seq #{replay?.sequenceNumber} audit record (on-chain vote, confidence
+                          {activeProposed !== undefined ? ', and proposed sizing' : ''}).
+                        </p>
+                      )}
                     </div>
+                  ) : replay ? (
+                    <p className="mt-6 flex-1 text-[14px] leading-relaxed text-fg-3">
+                      This compact HCS message (#{replay.sequenceNumber}) did not include a vote row for {role}.
+                    </p>
                   ) : (
                     <p className="mt-6 flex-1 text-[14.5px] leading-relaxed text-fg-3">
                       Click <span className="text-fg">Run live round</span> above to pay 0.001 HBAR via Blocky402 x402
@@ -1579,7 +1819,8 @@ export function TradingDesk({
                   Hedera Consensus Service audit trail
                 </h3>
                 <p className="mt-1 text-[14px] text-fg-3">
-                  Live Mirror Node feed of consensus decision bundles anchored by DarwinDesk agents.
+                  Live Mirror Node feed of consensus decision bundles anchored by DarwinDesk agents. Click any row to
+                  replay its on-chain debate.
                 </p>
               </div>
               {hederaState?.hcsTopicUrl && (
@@ -1590,7 +1831,7 @@ export function TradingDesk({
             {hederaState && hederaState.recentHcsDecisions.length > 0 ? (
               <div className="-mx-2 mt-5 overflow-x-auto">
                 <table className="w-full min-w-[34rem] text-[14px]">
-                  <caption className="sr-only">Recent HCS consensus decisions</caption>
+                  <caption className="sr-only">Recent HCS consensus decisions (click to replay)</caption>
                   <thead>
                     <tr className="text-left text-[13px] text-fg-3">
                       <th className="px-2 pb-2.5 font-medium">Seq</th>
@@ -1598,20 +1839,34 @@ export function TradingDesk({
                       <th className="px-2 pb-2.5 font-medium">Asset</th>
                       <th className="px-2 pb-2.5 text-right font-medium">Price</th>
                       <th className="px-2 pb-2.5 font-medium">Decision</th>
-                      <th className="px-2 pb-2.5 text-right font-medium">Time</th>
+                      <th className="px-2 pb-2.5 text-right font-medium">Time / Replay</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.05]">
                     {hederaState.recentHcsDecisions.map((msg, i) => {
                       const p = msg.parsedJson;
                       const decision = p ? String(p.pl ?? p.d ?? '') : '';
+                      const isActiveReplay = replayingHcs?.sequenceNumber === msg.sequenceNumber;
                       return (
                         <motion.tr
                           key={`${msg.topicId}-${msg.sequenceNumber}`}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={isActiveReplay}
+                          onClick={() => handleReplayHcs(msg)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleReplayHcs(msg);
+                            }
+                          }}
                           initial={{ opacity: 0 }}
                           animate={{ opacity: 1 }}
                           transition={{ duration: 0.4, delay: i * 0.04 }}
-                          className="transition-colors hover:bg-white/[0.02]"
+                          className={cx(
+                            'group cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
+                            isActiveReplay ? 'bg-accent/[0.08]' : 'hover:bg-white/[0.05]',
+                          )}
                         >
                           <td className="tnum px-2 py-3 font-mono text-fg-2">#{msg.sequenceNumber}</td>
                           {p ? (
@@ -1631,7 +1886,18 @@ export function TradingDesk({
                             </td>
                           )}
                           <td className="tnum px-2 py-3 text-right text-fg-3" title={`ts ${msg.consensusTimestamp}`}>
-                            {formatConsensusTime(msg.consensusTimestamp)}
+                            <div>{formatConsensusTime(msg.consensusTimestamp)}</div>
+                            <span
+                              className={cx(
+                                'inline-flex items-center gap-1 font-mono text-[11px] transition-opacity',
+                                isActiveReplay
+                                  ? 'text-accent opacity-100'
+                                  : 'text-fg-3 opacity-70 group-hover:text-fg group-hover:opacity-100',
+                              )}
+                            >
+                              <Eye className="h-3 w-3" />
+                              {isActiveReplay ? 'Replaying' : 'Inspect / Replay'}
+                            </span>
                           </td>
                         </motion.tr>
                       );

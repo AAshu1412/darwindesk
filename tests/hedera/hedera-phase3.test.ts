@@ -14,6 +14,7 @@ import {
   HEDERA_INT64_MAX,
 } from '../../src/lib/hedera/defi';
 import { compactHcsPayload, HCS_SAFE_SINGLE_CHUNK_BYTES } from '../../src/lib/hedera/hcs';
+import { parseHcsReplayMessage } from '../../src/lib/hedera/hcs-replay';
 import { parseRssHeadlines } from '../../src/lib/hedera/market-data';
 import {
   buildIntelPaymentRequired,
@@ -162,5 +163,53 @@ describe('Phase 3 Hedera + x402 + Multi-Agent Consensus', () => {
     expect(computeBufferedGasLimit(200_000n)).toBe(250_000n);
     expect(computeBufferedGasLimit(null)).toBe(DEFAULT_SAUCERSWAP_GAS_LIMIT);
     expect(DEFAULT_SAUCERSWAP_GAS_LIMIT).toBe(600_000n);
+  });
+
+  it('parses full, partial, and raw HCS Mirror Node records safely for read-only debate replay', () => {
+    const full = parseHcsReplayMessage({
+      sequenceNumber: 12,
+      consensusTimestamp: '1796544757.486724471',
+      topicId: '0.0.11723825',
+      rawBase64: '',
+      decodedText: '',
+      parsedJson: {
+        v: 1,
+        r: 'dd-m8abc-1f2e',
+        a: 'SAUCE',
+        m: 'normal',
+        pl: 'EXECUTE',
+        p: 0.0185,
+        c: 4.2,
+        x: '0.0.7162784@1796544736.023549501',
+        d: 'normal:BUY',
+        vts: [
+          { a: 'regime', id: '1', s: 'BUY', c: 82, h: 0.1 },
+          { a: 'momentum-v2', id: '5', s: 'BUY', c: 91, h: 0.14 },
+          { a: 'contrarian', id: '3', s: 'HOLD', c: 55, h: 0.05 },
+          { a: 'risk', id: '4', s: 'BUY', c: 76, h: 0.1 },
+        ],
+        tx: { s: '0xabc123' },
+      },
+    });
+    expect(full.isCompactPayload).toBe(true);
+    expect(full.asset).toBe('SAUCE');
+    expect(full.decisionCode).toBe('EXECUTE');
+    expect(full.direction).toBe('BUY');
+    expect(full.votes).toHaveLength(4);
+    expect(full.votes[1]?.agent).toBe('momentum');
+    expect(full.avgNotionalHbar).toBe(0.098);
+    expect(full.swapTx).toBe('0xabc123');
+
+    const raw = parseHcsReplayMessage({
+      sequenceNumber: 2,
+      consensusTimestamp: '1796544000.000000000',
+      topicId: '0.0.11723825',
+      rawBase64: '',
+      decodedText: 'legacy-bootstrap-ping',
+      parsedJson: null,
+    });
+    expect(raw.isCompactPayload).toBe(false);
+    expect(raw.decisionCode).toBe('RAW_RECORD');
+    expect(raw.votes).toEqual([]);
   });
 });

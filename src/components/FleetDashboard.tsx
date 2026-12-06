@@ -341,44 +341,49 @@ export function FleetDashboard({
         aria-labelledby={`tab-${activeTab}`}
         className="mx-auto w-full max-w-[1320px] flex-1 px-5 pb-24 pt-10 sm:px-8 sm:pt-14"
       >
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 14, filter: 'blur(6px)' }}
-            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, y: -8, filter: 'blur(6px)' }}
-            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          >
-            {activeTab === 'trading' ? (
-              <TradingDesk
-                fleetSnapshot={snapshot}
-                treasury={treasury}
-                onRefreshTreasury={refreshTreasury}
-                onRefreshUserProfile={refreshUserProfile}
-                initialHederaState={preloadedHedera}
-                riskWatch={sharedRiskWatch}
-                onOpenEnsTab={() => goTo('ens')}
-                onOpenBloxchainTab={() => goTo('bloxchain')}
-              />
-            ) : activeTab === 'bloxchain' ? (
-              <BloxchainDashboard
-                treasury={treasury}
-                loading={treasuryLoading}
-                error={treasuryError}
-                onRefresh={refreshTreasury}
-                riskWatch={sharedRiskWatch}
-              />
-            ) : (
-              <FleetView
-                snapshot={snapshot}
-                error={error}
-                refreshing={refreshing}
-                onRefresh={refreshFleet}
-                focusAgent={focusAgent}
-              />
-            )}
-          </motion.div>
-        </AnimatePresence>
+        {/* Keep Tab 1 mounted across tab switches so live debate state, confirmations, and receipts persist */}
+        <div className={activeTab === 'trading' ? 'block' : 'hidden'} aria-hidden={activeTab !== 'trading'}>
+          <TradingDesk
+            fleetSnapshot={snapshot}
+            treasury={treasury}
+            onRefreshTreasury={refreshTreasury}
+            onRefreshUserProfile={refreshUserProfile}
+            initialHederaState={preloadedHedera}
+            riskWatch={sharedRiskWatch}
+            onOpenEnsTab={() => goTo('ens')}
+            onOpenBloxchainTab={() => goTo('bloxchain')}
+          />
+        </div>
+
+        {activeTab !== 'trading' && (
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 14, filter: 'blur(6px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, y: -8, filter: 'blur(6px)' }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            >
+              {activeTab === 'bloxchain' ? (
+                <BloxchainDashboard
+                  treasury={treasury}
+                  loading={treasuryLoading}
+                  error={treasuryError}
+                  onRefresh={refreshTreasury}
+                  riskWatch={sharedRiskWatch}
+                />
+              ) : (
+                <FleetView
+                  snapshot={snapshot}
+                  error={error}
+                  refreshing={refreshing}
+                  onRefresh={refreshFleet}
+                  focusAgent={focusAgent}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        )}
       </main>
 
       <footer className="border-t border-white/[0.06]">

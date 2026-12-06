@@ -104,7 +104,7 @@ function addressLabel(addr: Address): string {
 
 async function readUserBalances(accountId: string, evmAddress: string) {
   const [mirror, sauce, usdc] = await Promise.all([
-    fetchMirrorAccount(evmAddress),
+    fetchMirrorAccount(accountId),
     fetchAccountTokenBalance(accountId, HEDERA_ASSETS.SAUCE.tokenId!, HEDERA_ASSETS.SAUCE.decimals),
     fetchAccountTokenBalance(accountId, HEDERA_ASSETS.USDC.tokenId!, HEDERA_ASSETS.USDC.decimals),
   ]);
@@ -122,10 +122,14 @@ async function main() {
   const rawKey = getUserWalletPrivateKey();
   const pk = (rawKey.startsWith('0x') ? rawKey : `0x${rawKey}`) as `0x${string}`;
   const evmAddress = privateKeyToAccount(pk).address;
-  const mirror = await fetchMirrorAccount(evmAddress);
+  const fallbackAccountId = process.env.USER_WALLET_HEDERA_ACCOUNT_ID?.trim() || '0.0.11755632';
 
+  let mirror = await fetchMirrorAccount(evmAddress.toLowerCase());
   if (!mirror.exists || !mirror.accountId) {
-    throw new Error(`USER_WALLET (${evmAddress}) does not have a Hedera Testnet account.`);
+    mirror = await fetchMirrorAccount(fallbackAccountId);
+  }
+  if (!mirror.exists || !mirror.accountId) {
+    throw new Error(`Mirror Node could not resolve USER_WALLET (${fallbackAccountId} / ${evmAddress}). Check network/Mirror Node status.`);
   }
 
   const inAsset = HEDERA_ASSETS[from];
